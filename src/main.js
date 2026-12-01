@@ -1,0 +1,571 @@
+import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
+import {
+  availableStock,
+  computeAccounts,
+  computeInventory,
+  emptyState,
+  lineTotal,
+  normalizeState,
+  projectedRemaining,
+  sampleData,
+} from "./ledger.js";
+import { loadRaw, saveState } from "./store.js";
+import { renderApp } from "./view.js";
+
+const app = document.querySelector("#app");
+
+const view = {
+  tab: "purchase",
+  editing: null,
+  form: null,
+  range: { from: "", to: "" },
+  message: "",
+  messageTone: "info",
+  flashId: null,
+};
+
+let state = boot();
+
+app.addEventListener("click", onClick);
+app.addEventListener("submit", onSubmit);
+app.addEventListener("input", onField);
+app.addEventListener("change", onField);
+render();
+
+function boot() {
+  const raw = loadRaw();
+  if (!raw) return emptyState();
+  const result = normalizeState(raw);
+  if (!result.ok) {
+    view.message = "浏览器里有一份旧数据读不出来，先从空白账本开始。如果以前导出过备份，可以用「导入备份」找回。";
+    view.messageTone = "bad";
+    return emptyState();
+  }
+  return result.data;
+}
+
+function buildModel() {
+  const purchases = [...state.purchases].sort(byRecent);
+  const sales = [...state.sales].sort(byRecent);
+  return {
+    tab: view.tab,
+    editing: view.editing,
+    specs: state.specs,
+    purchases,
+    sales,
+    purchaseTotal: sumTotals(purchases),
+    saleTotal: sumTotals(sales),
+    inventory: computeInventory(state.purchases, state.sales),
+    accounts: computeAccounts(state.purchases, state.sales, view.range),
+    range: view.range,
+    message: view.message,
+    messageTone: view.messageTone,
+    flashId: view.flashId,
+    hasRecords: state.purchases.length + state.sales.length > 0,
+  };
+}
+
+function render() {
+  app.innerHTML = renderApp(buildModel());
+  restoreForm();
+  if (!view.flashId) return;
+  const row = app.querySelector(`[data-id="${cssEscape(view.flashId)}"]`);
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+function onClick(event) {
+  const tab = event.target.closest("[data-tab]");
+  if (tab) {
+    setTab(tab.dataset.tab);
+    return;
+  }
+  if (event.target.closest("#load-sample")) {
+    loadSample();
+    return;
+  }
+  if (event.target.closest("#export-backup")) {
+    exportBackup();
+    return;
+  }
+  if (event.target.closest("#clear-all")) {
+    clearAll();
+    return;
+  }
+  if (event.target.closest("#cancel-edit")) {
+    view.editing = null;
+    view.form = null;
+    setMessage("已取消修改。", "info", { keepForm: false });
+    return;
+  }
+  if (event.target.closest("#range-all")) {
+    view.range = { from: "", to: "" };
+    setMessage("", "info");
+    return;
+  }
+  const fill = event.target.closest("[data-fill-spec]");
+  if (fill) {
+    fillSpec(fill.dataset.fillSpec);
+    return;
+  }
+  const removeSpecButton = event.target.closest("[data-remove-spec]");
+  if (removeSpecButton) {
+    removeSpec(removeSpecButton.dataset.removeSpec);
+    return;
+  }
+  const edit = event.target.closest("[data-edit]");
+  if (edit) {
+    startEdit(edit.dataset.edit, edit.dataset.id);
+    return;
+  }
+  const del = event.target.closest("[data-delete]");
+  if (del) removeRecord(del.dataset.delete, del.dataset.id);
+}
+
+function onSubmit(event) {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  if (form.id === "range-form") {
+    event.preventDefault();
+    const data = new FormData(form);
+    view.range = { from: String(data.get("from") || ""), to: String(data.get("to") || "") };
+    view.message = "";
+    render();
+    return;
+  }
+  if (form.id === "spec-form") {
+    event.preventDefault();
+    addSpec(String(new FormData(form).get("spec") || ""));
+    return;
+  }
+  if (form.id === "entry-form") {
+    event.preventDefault();
+    saveEntry(new FormData(form));
+  }
+}
+
+function onField(event) {
+  if (event.target.id === "import-file") {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) importBackup(file);
+    return;
+  }
+  const form = event.target.closest?.("#entry-form");
+  if (!form) return;
+  if (event.type === "change" && event.target.name === "payment" && event.target.value === "unpaid") {
+    const amount = form.elements.amountReceived;
+    if (amount) {
+      amount.readOnly = false;
+      amount.value = "";
+    }
+  }
+  clearFormError();
+  updatePreview();
+}
+
+function setTab(tab) {
+  if (tab !== "purchase" && tab !== "sale" && tab !== "inventory" && tab !== "accounts") return;
+  if (tab === view.tab) return;
+  view.tab = tab;
+  view.form = null;
+  view.flashId = null;
+  if (view.editing && view.editing.type !== tab) view.editing = null;
+  view.message = "";
+  render();
+}
+
+function saveEntry(formData) {
+  const data = Object.fromEntries(formData.entries());
+  const kind = view.tab === "sale" ? "sale" : "purchase";
+  const error = validate(kind, data);
+  if (error) {
+    showFormError(error);
+    return;
+  }
+  const record = buildRecord(kind, data);
+  if (kind === "purchase") savePurchase(record);
+  else saveSale(record);
+}
+
+function savePurchase(record) {
+  const wasEditing = view.editing?.type === "purchase";
+  const next = replaceRecord(state.purchases, record);
+  const before = stockOf(state.purchases, state.sales, record.spec, record.unit);
+  const after = stockOf(next, state.sales, record.spec, record.unit);
+  if (after < 0 && after < before) {
+    const ok = confirm(`这样记完，「${record.spec} / ${record.unit}」的库存会变成 ${formatQty(after)}。仍要保存吗？`);
+    if (!ok) return;
+  }
+  commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
+}
+
+function saveSale(record) {
+  const wasEditing = view.editing?.type === "sale";
+  const excludeId = wasEditing ? record.id : undefined;
+  const remaining = projectedRemaining(state.purchases, state.sales, record, excludeId);
+  if (remaining !== null && remaining < 0) {
+    const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId);
+    const worse = have === null || remaining < have;
+    if (worse) {
+      const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
+      if (!ok) return;
+    }
+  }
+  const next = replaceRecord(state.sales, record);
+  commitRecords("sales", next, record, wasEditing ? "已保存修改。" : "已记下这笔卖货。");
+}
+
+function commitRecords(key, next, record, message) {
+  state = {
+    ...state,
+    [key]: next,
+    specs: state.specs.includes(record.spec) ? state.specs : [...state.specs, record.spec],
+  };
+  const saved = saveState(state);
+  view.editing = null;
+  view.form = null;
+  view.flashId = record.id;
+  setMessage(saved ? message : "账记在页面上了，但浏览器没能存下来。先别刷新。", saved ? "good" : "bad", { keepForm: false });
+}
+
+function removeRecord(kind, id) {
+  const list = kind === "purchase" ? state.purchases : state.sales;
+  const record = list.find((row) => row.id === id);
+  if (!record) return;
+  let note = "";
+  if (kind === "purchase") {
+    const next = list.filter((row) => row.id !== id);
+    const before = stockOf(state.purchases, state.sales, record.spec, record.unit);
+    const after = stockOf(next, state.sales, record.spec, record.unit);
+    if (after < 0 && after < before) note = `删掉之后，「${record.spec}」会变成 ${formatQty(after)} ${record.unit}。`;
+  }
+  const who = kind === "purchase" ? record.supplier : record.customer;
+  const noun = kind === "purchase" ? "进货" : "卖货";
+  const total = formatMoney(lineTotal(record.quantity, record.unitPrice));
+  const question = `删除 ${formatDate(record.date)} ${who} 的这笔${noun}（${record.spec} ${formatQty(record.quantity)}${record.unit}，${total}）？${note ? `\n${note}` : ""}`;
+  if (!confirm(question)) return;
+  const key = kind === "purchase" ? "purchases" : "sales";
+  state = { ...state, [key]: state[key].filter((row) => row.id !== id) };
+  if (view.editing?.id === id) view.editing = null;
+  const saved = saveState(state);
+  view.flashId = null;
+  setMessage(saved ? "已删除。库存和账目已经重算。" : "页面上已删除，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad");
+}
+
+function startEdit(type, id) {
+  const list = type === "purchase" ? state.purchases : state.sales;
+  if (!list.some((row) => row.id === id)) return;
+  view.tab = type === "sale" ? "sale" : "purchase";
+  view.editing = { type: view.tab, id };
+  view.form = null;
+  view.message = "";
+  view.flashId = null;
+  render();
+  app.querySelector("#entry-form")?.scrollIntoView({ block: "start" });
+}
+
+function loadSample() {
+  const hasRecords = state.purchases.length + state.sales.length > 0;
+  if (hasRecords && !confirm("看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？")) return;
+  state = sampleData();
+  const saved = saveState(state);
+  view.editing = null;
+  view.form = null;
+  view.range = { from: "", to: "" };
+  view.flashId = null;
+  setMessage(
+    saved ? "已填入示例账。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
+    saved ? "good" : "bad",
+    { keepForm: false },
+  );
+}
+
+function clearAll() {
+  if (state.purchases.length + state.sales.length === 0) {
+    setMessage("现在本来就是空的。", "info");
+    return;
+  }
+  if (!confirm("清空后，这个浏览器里的进货和卖货都会删掉，没法撤销。建议先点「导出备份」。确定清空吗？")) return;
+  const specs = state.specs.length ? state.specs : emptyState().specs;
+  state = { ...emptyState(), specs };
+  const saved = saveState(state);
+  view.editing = null;
+  view.form = null;
+  view.range = { from: "", to: "" };
+  view.flashId = null;
+  setMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
+}
+
+function exportBackup() {
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    purchases: state.purchases,
+    sales: state.sales,
+    specs: state.specs,
+  };
+  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `螃蟹账本-${todayISO()}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  setMessage("备份文件已开始下载。请把它收好，换电脑或清浏览器之前靠它找回。", "good");
+}
+
+async function importBackup(file) {
+  let text = "";
+  try {
+    text = await file.text();
+  } catch {
+    setMessage("这个文件读不了。", "bad");
+    return;
+  }
+  const result = normalizeState(text);
+  if (!result.ok) {
+    setMessage(result.error, "bad");
+    return;
+  }
+  const hasRecords = state.purchases.length + state.sales.length > 0;
+  if (hasRecords && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
+  state = result.data;
+  const saved = saveState(state);
+  view.editing = null;
+  view.form = null;
+  view.range = { from: "", to: "" };
+  view.flashId = null;
+  const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货。`;
+  setMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
+}
+
+function addSpec(raw) {
+  const spec = raw.trim();
+  if (!spec) return;
+  if (spec.length > 30) {
+    setMessage("规格写短一点，30 个字以内就好认。", "bad");
+    return;
+  }
+  const existed = state.specs.includes(spec);
+  if (!existed) {
+    state = { ...state, specs: [...state.specs, spec] };
+    saveState(state);
+  }
+  const input = app.querySelector('#entry-form [name="spec"]');
+  if (input) input.value = spec;
+  setMessage(existed ? `规格栏已填上「${spec}」。` : `已加上常用规格「${spec}」。`, "good");
+}
+
+function removeSpec(spec) {
+  rememberForm();
+  state = { ...state, specs: state.specs.filter((item) => item !== spec) };
+  saveState(state);
+  setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
+}
+
+function fillSpec(spec) {
+  const input = app.querySelector('#entry-form [name="spec"]');
+  if (!input) return;
+  input.value = spec;
+  updatePreview();
+  input.focus();
+}
+
+function validate(kind, data) {
+  if (!data.date) return "请选择日期。";
+  if (!isIsoDate(data.date)) return "日期看不懂，请重新选一次。";
+  const who = kind === "purchase" ? data.supplier : data.customer;
+  const whoLabel = kind === "purchase" ? "供货人" : "客户";
+  if (!String(who ?? "").trim()) return `请填写${whoLabel}。`;
+  if (String(who).trim().length > 40) return `${whoLabel}名字太长了，40 个字以内就好。`;
+  const spec = String(data.spec ?? "").trim();
+  if (!spec) return "请填写规格，比如「公蟹4两」。";
+  if (spec.length > 30) return "规格写短一点，30 个字以内就好认。";
+  const quantity = parseNumber(data.quantity);
+  if (quantity === null || quantity <= 0) return "数量要填大于 0 的数字，比如 20 或 2.5。";
+  if (quantity > 1000000) return "数量太大了，请核对一下。";
+  if (data.unit !== "只" && data.unit !== "斤") return "单位请选「只」或「斤」。";
+  const unitPrice = parseNumber(data.unitPrice);
+  if (unitPrice === null || unitPrice < 0) return "单价要填 0 或者更大的数字。";
+  if (unitPrice > 1000000) return "单价太大了，请核对一下。";
+  if (kind === "sale" && data.payment !== "paid") {
+    const typed = String(data.amountReceived ?? "").trim();
+    const received = typed === "" ? 0 : parseNumber(typed);
+    if (received === null || received < 0) return "已收金额要填 0 或者更大的数字。没收就填 0。";
+    const total = lineTotal(quantity, unitPrice);
+    if (received - total > 0.001) return "已收金额不能超过本笔合计。收齐了就点「已收款」。";
+  }
+  return "";
+}
+
+function buildRecord(kind, data) {
+  const quantity = parseNumber(data.quantity);
+  const unitPrice = parseNumber(data.unitPrice);
+  const total = lineTotal(quantity, unitPrice);
+  const editingId = view.editing?.type === kind ? view.editing.id : "";
+  const record = {
+    id: editingId || crypto.randomUUID(),
+    date: data.date,
+    spec: data.spec.trim(),
+    quantity: Math.round(quantity * 1000) / 1000,
+    unit: data.unit,
+    unitPrice: Math.round(unitPrice * 100) / 100,
+  };
+  if (kind === "purchase") return { ...record, supplier: data.supplier.trim() };
+  const typed = String(data.amountReceived ?? "").trim();
+  const received = data.payment === "paid" ? total : (typed === "" ? 0 : parseNumber(typed));
+  return { ...record, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
+}
+
+function restoreForm() {
+  const form = app.querySelector("#entry-form");
+  if (!form) return;
+  const values = view.form || (view.editing?.type === view.tab ? valuesFromRecord(view.editing) : defaultValues());
+  for (const [key, value] of Object.entries(values)) {
+    const field = form.elements[key];
+    if (!field) continue;
+    field.value = value ?? "";
+  }
+  updatePreview();
+}
+
+function defaultValues() {
+  return {
+    date: todayISO(),
+    supplier: "",
+    customer: "",
+    spec: "",
+    quantity: "",
+    unit: "只",
+    unitPrice: "",
+    payment: "unpaid",
+    amountReceived: "",
+  };
+}
+
+function valuesFromRecord(editing) {
+  const list = editing.type === "purchase" ? state.purchases : state.sales;
+  const record = list.find((row) => row.id === editing.id);
+  if (!record) return defaultValues();
+  const total = lineTotal(record.quantity, record.unitPrice);
+  const paid = editing.type === "sale" && Number(record.amountReceived) >= total;
+  return {
+    date: record.date,
+    supplier: record.supplier || "",
+    customer: record.customer || "",
+    spec: record.spec,
+    quantity: String(record.quantity),
+    unit: record.unit,
+    unitPrice: String(record.unitPrice),
+    payment: paid ? "paid" : "unpaid",
+    amountReceived: editing.type === "sale" ? String(record.amountReceived ?? 0) : "",
+  };
+}
+
+function updatePreview() {
+  const form = app.querySelector("#entry-form");
+  if (!form) return;
+  const data = Object.fromEntries(new FormData(form).entries());
+  const quantity = parseNumber(data.quantity);
+  const unitPrice = parseNumber(data.unitPrice);
+  const total = quantity !== null && unitPrice !== null ? lineTotal(quantity, unitPrice) : 0;
+  const totalEl = app.querySelector("#total-preview");
+  if (totalEl) totalEl.textContent = formatMoney(total);
+  const amount = form.elements.amountReceived;
+  if (amount) {
+    const paid = data.payment === "paid";
+    amount.readOnly = paid;
+    if (paid) amount.value = String(total);
+  }
+  const hint = app.querySelector("#stock-hint");
+  if (hint) paintStockHint(hint, data, quantity);
+}
+
+function paintStockHint(hint, data, quantity) {
+  const spec = String(data.spec ?? "").trim();
+  if (!spec || quantity === null || (data.unit !== "只" && data.unit !== "斤")) {
+    hint.className = "hint";
+    hint.textContent = "写好规格和数量后，这里会告诉你卖完还剩多少。";
+    return;
+  }
+  const excludeId = view.editing?.type === "sale" ? view.editing.id : undefined;
+  const have = availableStock(state.purchases, state.sales, spec, data.unit, excludeId);
+  const remaining = projectedRemaining(state.purchases, state.sales, { spec, unit: data.unit, quantity }, excludeId);
+  if (have === null || remaining === null) return;
+  if (remaining < 0) {
+    hint.className = "hint warn";
+    hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔卖掉 ${formatQty(quantity)} ${data.unit} 后，会变成 ${formatQty(remaining)} ${data.unit}。可以照记，但请核对是不是漏了进货。`;
+    return;
+  }
+  hint.className = "hint ok";
+  hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔卖掉之后还剩 ${formatQty(remaining)} ${data.unit}。`;
+}
+
+function rememberForm() {
+  const form = app.querySelector("#entry-form");
+  view.form = form ? Object.fromEntries(new FormData(form).entries()) : null;
+}
+
+function setMessage(text, tone = "info", { keepForm = true } = {}) {
+  if (keepForm) rememberForm();
+  else view.form = null;
+  view.message = text;
+  view.messageTone = tone;
+  render();
+}
+
+function showFormError(text) {
+  const error = app.querySelector("#form-error");
+  if (!error) return;
+  error.hidden = false;
+  error.textContent = text;
+}
+
+function clearFormError() {
+  const error = app.querySelector("#form-error");
+  if (!error) return;
+  error.hidden = true;
+  error.textContent = "";
+}
+
+function stockOf(purchases, sales, spec, unit) {
+  return availableStock(purchases, sales, spec, unit) ?? 0;
+}
+
+function replaceRecord(list, record) {
+  const index = list.findIndex((row) => row.id === record.id);
+  if (index === -1) return [...list, record];
+  const next = list.slice();
+  next[index] = record;
+  return next;
+}
+
+function sumTotals(records) {
+  const cents = records.reduce((sum, record) => sum + Math.round(lineTotal(record.quantity, record.unitPrice) * 100), 0);
+  return cents / 100;
+}
+
+function byRecent(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  return a.id < b.id ? 1 : -1;
+}
+
+function parseNumber(raw) {
+  const text = String(raw ?? "").trim().replace(/，/g, ".").replace(/,/g, "");
+  if (!/^\d+(\.\d*)?$/.test(text)) return null;
+  return Number(text.endsWith(".") ? text.slice(0, -1) : text);
+}
+
+function isIsoDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function cssEscape(value) {
+  if (window.CSS?.escape) return CSS.escape(value);
+  return String(value).replace(/"/g, '\\"');
+}

@@ -1,0 +1,289 @@
+/** Pure ledger math for the crab trade book. Amounts are yuan, rounded to cents. */
+
+export const LOW_STOCK_AT = 10;
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UNITS = new Set(["只", "斤"]);
+const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
+
+const SAMPLE = {
+  version: 1,
+  specs: ["公蟹3两", "公蟹4两", "公蟹5两", "母蟹3两", "母蟹4两"],
+  purchases: [
+    { id: "p1", date: "2026-11-18", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 100, unit: "只", unitPrice: 42 },
+    { id: "p2", date: "2026-11-18", supplier: "阳澄湖老王", spec: "母蟹3两", quantity: 80, unit: "只", unitPrice: 28 },
+    { id: "p3", date: "2026-11-21", supplier: "洪泽湖阿强", spec: "公蟹5两", quantity: 30, unit: "斤", unitPrice: 160 },
+    { id: "p4", date: "2026-11-25", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 40, unit: "只", unitPrice: 44 },
+    { id: "p5", date: "2026-11-26", supplier: "太湖蟹农小周", spec: "母蟹4两", quantity: 12, unit: "只", unitPrice: 36 },
+    { id: "p6", date: "2026-11-20", supplier: "太湖蟹农小周", spec: "公蟹3两", quantity: 15, unit: "只", unitPrice: 30 },
+  ],
+  sales: [
+    { id: "s1", date: "2026-11-19", customer: "张记酒店", spec: "公蟹4两", quantity: 36, unit: "只", unitPrice: 68, amountReceived: 2448 },
+    { id: "s2", date: "2026-11-22", customer: "李老板", spec: "母蟹3两", quantity: 20, unit: "只", unitPrice: 48, amountReceived: 0 },
+    { id: "s3", date: "2026-11-24", customer: "城南饭店", spec: "公蟹5两", quantity: 10, unit: "斤", unitPrice: 240, amountReceived: 1000 },
+    { id: "s4", date: "2026-11-27", customer: "张记酒店", spec: "公蟹4两", quantity: 50, unit: "只", unitPrice: 70, amountReceived: 3500 },
+    { id: "s5", date: "2026-11-28", customer: "王阿姨", spec: "母蟹4两", quantity: 10, unit: "只", unitPrice: 58, amountReceived: 200 },
+    { id: "s6", date: "2026-11-29", customer: "夜宵摊老陈", spec: "公蟹3两", quantity: 18, unit: "只", unitPrice: 55, amountReceived: 0 },
+  ],
+};
+
+export function emptyState() {
+  return {
+    version: 1,
+    purchases: [],
+    sales: [],
+    specs: ["公蟹3两", "公蟹4两", "公蟹5两", "母蟹3两", "母蟹4两"],
+  };
+}
+
+export function sampleData() {
+  return structuredClone(SAMPLE);
+}
+
+export function roundQty(value) {
+  return Math.round(Number(value) * 1000) / 1000;
+}
+
+export function lineTotal(quantity, unitPrice) {
+  const qty = Number(quantity);
+  const price = Number(unitPrice);
+  if (!Number.isFinite(qty) || !Number.isFinite(price)) return 0;
+  return Math.round(qty * price * 100) / 100;
+}
+
+export function stockLevel(remaining) {
+  const value = roundQty(remaining);
+  if (value < 0) return "negative";
+  if (value === 0) return "empty";
+  if (value <= LOW_STOCK_AT) return "low";
+  return "ok";
+}
+
+export function computeInventory(purchases, sales) {
+  const map = new Map();
+  const bump = (row, field) => {
+    const spec = text(row.spec);
+    const unit = row.unit;
+    if (!spec || !UNITS.has(unit)) return;
+    const key = `${spec}\u0000${unit}`;
+    if (!map.has(key)) map.set(key, { spec, unit, purchased: 0, sold: 0 });
+    map.get(key)[field] += Number(row.quantity) || 0;
+  };
+  for (const row of purchases) bump(row, "purchased");
+  for (const row of sales) bump(row, "sold");
+  return [...map.values()]
+    .map((row) => {
+      const purchased = roundQty(row.purchased);
+      const sold = roundQty(row.sold);
+      const remaining = roundQty(purchased - sold);
+      return { spec: row.spec, unit: row.unit, purchased, sold, remaining, level: stockLevel(remaining) };
+    })
+    .sort((a, b) => {
+      const byLevel = LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level];
+      if (byLevel !== 0) return byLevel;
+      const bySpec = a.spec.localeCompare(b.spec, "zh-CN");
+      if (bySpec !== 0) return bySpec;
+      return a.unit.localeCompare(b.unit, "zh-CN");
+    });
+}
+
+export function availableStock(purchases, sales, spec, unit, excludeSaleId) {
+  const name = text(spec);
+  if (!name || !UNITS.has(unit)) return null;
+  const rows = computeInventory(
+    purchases,
+    sales.filter((sale) => sale.id !== excludeSaleId),
+  );
+  const found = rows.find((row) => row.spec === name && row.unit === unit);
+  return found ? found.remaining : 0;
+}
+
+export function projectedRemaining(purchases, sales, draft, excludeSaleId) {
+  const quantity = Number(draft.quantity);
+  if (!text(draft.spec) || !UNITS.has(draft.unit) || !Number.isFinite(quantity)) return null;
+  const have = availableStock(purchases, sales, draft.spec, draft.unit, excludeSaleId);
+  if (have === null) return null;
+  return roundQty(have - quantity);
+}
+
+export function computeAccounts(purchases, sales, range = {}) {
+  const from = text(range.from);
+  const to = text(range.to);
+  if (from && to && from > to) {
+    return { invalidRange: true, cost: 0, revenue: 0, profit: 0, received: 0, owed: 0, customers: [] };
+  }
+  const chosenPurchases = purchases.filter((row) => inRange(row.date, from, to));
+  const chosenSales = sales.filter((row) => inRange(row.date, from, to));
+  const cost = sumMoney(chosenPurchases.map((row) => lineTotal(row.quantity, row.unitPrice)));
+  const revenue = sumMoney(chosenSales.map((row) => lineTotal(row.quantity, row.unitPrice)));
+  const received = sumMoney(chosenSales.map(receivedOf));
+  const customers = owedByCustomer(chosenSales);
+  const owed = sumMoney(customers.map((row) => row.owed));
+  return {
+    invalidRange: false,
+    cost,
+    revenue,
+    profit: Math.round((revenue - cost) * 100) / 100,
+    received,
+    owed,
+    customers,
+  };
+}
+
+export function normalizeState(input) {
+  const value = parseInput(input);
+  if (!value) return { ok: false, error: "这个文件读不了。请选择从本页面导出的备份。" };
+  if (!Array.isArray(value.purchases) || !Array.isArray(value.sales)) {
+    return { ok: false, error: "文件里没有进货和卖货记录，没有导入。" };
+  }
+  const purchases = [];
+  for (const row of value.purchases) {
+    const purchase = normalizePurchase(row);
+    if (!purchase) return { ok: false, error: "有一笔进货读不懂，没有导入。" };
+    purchases.push(purchase);
+  }
+  const sales = [];
+  for (const row of value.sales) {
+    const sale = normalizeSale(row);
+    if (!sale) return { ok: false, error: "有一笔卖货读不懂，没有导入。" };
+    sales.push(sale);
+  }
+  const ids = new Set();
+  for (const row of purchases.concat(sales)) {
+    if (ids.has(row.id)) return { ok: false, error: "文件里有重复的记录，没有导入。" };
+    ids.add(row.id);
+  }
+  return {
+    ok: true,
+    data: {
+      version: 1,
+      purchases,
+      sales,
+      specs: collectSpecs(value.specs, purchases, sales),
+    },
+  };
+}
+
+function owedByCustomer(sales) {
+  const map = new Map();
+  for (const sale of sales) {
+    const owed = amountOwed(sale);
+    if (owed <= 0) continue;
+    const customer = text(sale.customer);
+    if (!customer) continue;
+    if (!map.has(customer)) map.set(customer, { customer, owed: 0, saleCount: 0 });
+    const row = map.get(customer);
+    row.owed = Math.round((row.owed + owed) * 100) / 100;
+    row.saleCount += 1;
+  }
+  return [...map.values()].sort((a, b) => b.owed - a.owed || a.customer.localeCompare(b.customer, "zh-CN"));
+}
+
+function amountOwed(sale) {
+  return Math.round((lineTotal(sale.quantity, sale.unitPrice) - receivedOf(sale)) * 100) / 100;
+}
+
+function receivedOf(sale) {
+  const total = lineTotal(sale.quantity, sale.unitPrice);
+  const received = Number(sale.amountReceived ?? 0);
+  if (!Number.isFinite(received) || received <= 0) return 0;
+  return Math.min(Math.round(received * 100) / 100, total);
+}
+
+function sumMoney(values) {
+  const cents = values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
+  return cents / 100;
+}
+
+function inRange(date, from, to) {
+  if (from && date < from) return false;
+  if (to && date > to) return false;
+  return true;
+}
+
+function parseInput(input) {
+  if (typeof input === "string") {
+    try {
+      return parseInput(JSON.parse(input));
+    } catch {
+      return null;
+    }
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  return input;
+}
+
+function normalizePurchase(row) {
+  if (!row || typeof row !== "object") return null;
+  const date = text(row.date);
+  const supplier = text(row.supplier);
+  const spec = text(row.spec);
+  const quantity = Number(row.quantity);
+  const unitPrice = Number(row.unitPrice);
+  if (!isDate(date) || !supplier || !spec || !UNITS.has(row.unit)) return null;
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
+  return {
+    id: cleanId(row.id),
+    date,
+    supplier,
+    spec,
+    quantity: roundQty(quantity),
+    unit: row.unit,
+    unitPrice: Math.round(unitPrice * 100) / 100,
+  };
+}
+
+function normalizeSale(row) {
+  if (!row || typeof row !== "object") return null;
+  const date = text(row.date);
+  const customer = text(row.customer);
+  const spec = text(row.spec);
+  const quantity = Number(row.quantity);
+  const unitPrice = Number(row.unitPrice);
+  if (!isDate(date) || !customer || !spec || !UNITS.has(row.unit)) return null;
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
+  const rawReceived = row.amountReceived;
+  const receivedInput = rawReceived === undefined || rawReceived === null || rawReceived === "" ? 0 : Number(rawReceived);
+  if (!Number.isFinite(receivedInput) || receivedInput < 0) return null;
+  const total = lineTotal(quantity, unitPrice);
+  return {
+    id: cleanId(row.id),
+    date,
+    customer,
+    spec,
+    quantity: roundQty(quantity),
+    unit: row.unit,
+    unitPrice: Math.round(unitPrice * 100) / 100,
+    amountReceived: Math.min(Math.round(receivedInput * 100) / 100, total),
+  };
+}
+
+function collectSpecs(rawSpecs, purchases, sales) {
+  const specs = [];
+  const push = (value) => {
+    const spec = text(value);
+    if (spec && !specs.includes(spec)) specs.push(spec);
+  };
+  if (Array.isArray(rawSpecs)) rawSpecs.forEach(push);
+  purchases.forEach((row) => push(row.spec));
+  sales.forEach((row) => push(row.spec));
+  return specs;
+}
+
+function cleanId(id) {
+  const value = text(id);
+  return value || crypto.randomUUID();
+}
+
+function isDate(value) {
+  if (!DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function text(value) {
+  return String(value ?? "").trim();
+}

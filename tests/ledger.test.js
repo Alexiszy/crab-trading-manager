@@ -23,20 +23,13 @@ test("saving a sale with a text quantity warns when it exceeds stock", async (t)
     localStorage: { getItem: () => JSON.stringify(sample()), setItem },
     confirm,
   };
-  for (const [key, value] of Object.entries(globals)) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete globalThis[key];
-    });
-  }
+  mockGlobals(t, globals);
 
   const { saveSale } = await import("../src/main.js");
-  saveSale({ id: "new-sale", spec: "母蟹4两", unit: "只", quantity: "10" });
+  saveSale({ id: "new-sale", spec: "母蟹4两", unit: "斤", quantity: "10" });
 
   assert.equal(confirm.mock.callCount(), 1);
-  assert.match(confirm.mock.calls[0].arguments[0], /母蟹4两 \/ 只」变成 -8/);
+  assert.match(confirm.mock.calls[0].arguments[0], /母蟹4两 \/ 斤」变成 -8/);
   assert.equal(setItem.mock.callCount(), 0);
 });
 
@@ -47,23 +40,23 @@ test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(0.1, 0.2), 0.02);
 });
 
-test("inventory is purchased minus sold minus losses, and 只 does not mix with 斤", () => {
+test("inventory is purchased minus sold minus losses, using 斤", () => {
   const data = sample();
   const rows = computeInventory(data.purchases, data.sales, data.losses);
   const byKey = Object.fromEntries(rows.map((row) => [`${row.spec}|${row.unit}`, row]));
 
-  assert.equal(byKey["公蟹4两|只"].purchased, 140);
-  assert.equal(byKey["公蟹4两|只"].sold, 86);
-  assert.equal(byKey["公蟹4两|只"].lost, 4);
-  assert.equal(byKey["公蟹4两|只"].remaining, 50);
-  assert.equal(byKey["公蟹4两|只"].level, "ok");
+  assert.equal(byKey["公蟹4两|斤"].purchased, 140);
+  assert.equal(byKey["公蟹4两|斤"].sold, 86);
+  assert.equal(byKey["公蟹4两|斤"].lost, 4);
+  assert.equal(byKey["公蟹4两|斤"].remaining, 50);
+  assert.equal(byKey["公蟹4两|斤"].level, "ok");
 
-  assert.equal(byKey["母蟹3两|只"].remaining, 60);
+  assert.equal(byKey["母蟹3两|斤"].remaining, 60);
   assert.equal(byKey["公蟹5两|斤"].remaining, 20);
-  assert.equal(byKey["母蟹4两|只"].remaining, 2);
-  assert.equal(byKey["母蟹4两|只"].level, "low");
-  assert.equal(byKey["公蟹3两|只"].remaining, -3);
-  assert.equal(byKey["公蟹3两|只"].level, "negative");
+  assert.equal(byKey["母蟹4两|斤"].remaining, 2);
+  assert.equal(byKey["母蟹4两|斤"].level, "low");
+  assert.equal(byKey["公蟹3两|斤"].remaining, -3);
+  assert.equal(byKey["公蟹3两|斤"].level, "negative");
 
   assert.equal(rows[0].level, "negative");
   assert.equal(rows[1].level, "low");
@@ -73,7 +66,7 @@ test("a sale projects the stock that would remain, ignoring the sale being edite
   const { purchases, sales } = sample();
   const fresh = projectedRemaining(purchases, sales, {
     spec: "公蟹4两",
-    unit: "只",
+    unit: "斤",
     quantity: 60,
   });
   assert.equal(fresh, -6);
@@ -81,36 +74,36 @@ test("a sale projects the stock that would remain, ignoring the sale being edite
   const editingHotelSale = projectedRemaining(
     purchases,
     sales,
-    { spec: "公蟹4两", unit: "只", quantity: 40 },
+    { spec: "公蟹4两", unit: "斤", quantity: 40 },
     "s1",
   );
   // Without s1 (36), stock is 54 + 36 = 90, then this draft sells 40.
   assert.equal(editingHotelSale, 50);
 
   assert.equal(
-    projectedRemaining(purchases, sales, { spec: "母蟹2两", unit: "只", quantity: 1 }),
+    projectedRemaining(purchases, sales, { spec: "母蟹2两", unit: "斤", quantity: 1 }),
     -1,
   );
   assert.equal(
-    projectedRemaining(purchases, sales, { spec: "", unit: "只", quantity: 1 }),
+    projectedRemaining(purchases, sales, { spec: "", unit: "斤", quantity: 1 }),
     null,
   );
 });
 
-test("stock lookup rounds purchases and sales separately and matches only the requested spec and unit", () => {
+test("stock lookup rounds purchases and sales separately and matches only the requested spec in 斤", () => {
   const purchases = [
-    { spec: " 公蟹4两 ", unit: "只", quantity: 1.0006 },
-    { spec: "公蟹4两", unit: "斤", quantity: 10 },
-    { spec: "公蟹5两", unit: "只", quantity: 20 },
+    { spec: " 公蟹4两 ", unit: "斤", quantity: 1.0006 },
+    { spec: "公蟹4两", unit: "只", quantity: 10 },
+    { spec: "公蟹5两", unit: "斤", quantity: 20 },
   ];
   const sales = [
-    { id: "s1", spec: "公蟹4两", unit: "只", quantity: 0.0004 },
-    { id: "s2", spec: "公蟹4两", unit: "只", quantity: 0.5 },
+    { id: "s1", spec: "公蟹4两", unit: "斤", quantity: 0.0004 },
+    { id: "s2", spec: "公蟹4两", unit: "斤", quantity: 0.5 },
   ];
 
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "只"), 0.501);
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "只", "s2"), 1.001);
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤"), 10);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤"), 0.501);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤", "s2"), 1.001);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "只"), null);
 });
 
 test("profit is revenue minus average cost of goods sold and losses, while purchase spending stays separate", () => {
@@ -198,7 +191,7 @@ test("names are trimmed, overpayment does not create a negative debt, and blank 
       supplier: " 老王 ",
       spec: " 公蟹4两 ",
       quantity: 10,
-      unit: "只",
+      unit: "斤",
       unitPrice: 10,
     },
   ];
@@ -209,7 +202,7 @@ test("names are trimmed, overpayment does not create a negative debt, and blank 
       customer: " 张记 ",
       spec: "公蟹4两",
       quantity: 2,
-      unit: "只",
+      unit: "斤",
       unitPrice: 20,
       amountReceived: 100,
     },
@@ -219,7 +212,7 @@ test("names are trimmed, overpayment does not create a negative debt, and blank 
       customer: "张记",
       spec: "公蟹4两",
       quantity: 1,
-      unit: "只",
+      unit: "斤",
       unitPrice: 20,
     },
   ];
@@ -264,11 +257,11 @@ test("sample records use the same spec text the inventory groups on", () => {
 
 test("gross profit uses the weighted average cost of what left stock, not the whole purchase", () => {
   const purchases = [
-    { id: "p1", date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "只", unitPrice: 10 },
-    { id: "p2", date: "2026-11-02", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "只", unitPrice: 30 },
+    { id: "p1", date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "斤", unitPrice: 10 },
+    { id: "p2", date: "2026-11-02", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "斤", unitPrice: 30 },
   ];
   const sales = [
-    { id: "s1", date: "2026-11-03", customer: "张记", spec: "公蟹4两", quantity: 4, unit: "只", unitPrice: 50, amountReceived: 200 },
+    { id: "s1", date: "2026-11-03", customer: "张记", spec: "公蟹4两", quantity: 4, unit: "斤", unitPrice: 50, amountReceived: 200 },
   ];
   const accounts = computeAccounts(purchases, sales, {});
   assert.equal(accounts.revenue, 200);
@@ -278,7 +271,7 @@ test("gross profit uses the weighted average cost of what left stock, not the wh
   assert.equal(accounts.purchaseSpending, 400);
 });
 
-test("只 and 斤 keep separate average costs", () => {
+test("legacy records stay out of stock and accounts until corrected", () => {
   const purchases = [
     { date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "只", unitPrice: 10 },
     { date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "斤", unitPrice: 50 },
@@ -287,21 +280,31 @@ test("只 and 斤 keep separate average costs", () => {
     { date: "2026-11-02", customer: "张记", spec: "公蟹4两", quantity: 2, unit: "只", unitPrice: 20, amountReceived: 40 },
     { date: "2026-11-02", customer: "张记", spec: "公蟹4两", quantity: 2, unit: "斤", unitPrice: 80, amountReceived: 160 },
   ];
-  const accounts = computeAccounts(purchases, sales, {});
-  assert.equal(accounts.cogs, 120);
-  assert.equal(accounts.revenue, 200);
-  assert.equal(accounts.profit, 80);
+  const accounts = computeAccounts(purchases, sales, {}, [
+    { date: "2026-11-02", spec: "公蟹4两", quantity: 1, unit: "只" },
+  ]);
+  const [stock] = computeInventory(purchases, sales, [
+    { date: "2026-11-02", spec: "公蟹4两", quantity: 1, unit: "只" },
+  ]);
+  assert.equal(stock.remaining, 8);
+  assert.equal(stock.unit, "斤");
+  assert.equal(accounts.loss, 0);
+  assert.equal(accounts.purchaseSpending, 500);
+  assert.equal(accounts.received, 160);
+  assert.equal(accounts.cogs, 100);
+  assert.equal(accounts.revenue, 160);
+  assert.equal(accounts.profit, 60);
 });
 
 test("losses reduce stock and their average cost reduces profit", () => {
   const purchases = [
-    { id: "p", date: "2026-11-01", supplier: "老王", spec: "母蟹3两", quantity: 10, unit: "只", unitPrice: 28 },
+    { id: "p", date: "2026-11-01", supplier: "老王", spec: "母蟹3两", quantity: 10, unit: "斤", unitPrice: 28 },
   ];
   const sales = [
-    { id: "s", date: "2026-11-02", customer: "张记", spec: "母蟹3两", quantity: 3, unit: "只", unitPrice: 48, amountReceived: 48 },
+    { id: "s", date: "2026-11-02", customer: "张记", spec: "母蟹3两", quantity: 3, unit: "斤", unitPrice: 48, amountReceived: 48 },
   ];
   const losses = [
-    { id: "l", date: "2026-11-03", spec: "母蟹3两", quantity: 2, unit: "只", note: "死了" },
+    { id: "l", date: "2026-11-03", spec: "母蟹3两", quantity: 2, unit: "斤", note: "死了" },
   ];
   const inventory = computeInventory(purchases, sales, losses);
   assert.equal(inventory.length, 1);
@@ -310,9 +313,9 @@ test("losses reduce stock and their average cost reduces profit", () => {
   assert.equal(inventory[0].lost, 2);
   assert.equal(inventory[0].remaining, 5);
 
-  assert.equal(availableStock(purchases, sales, "母蟹3两", "只", undefined, losses), 5);
-  assert.equal(availableStock(purchases, sales, "母蟹3两", "只", undefined, losses, "l"), 7);
-  assert.equal(allocatedCost(purchases, "母蟹3两", "只", 2), 56);
+  assert.equal(availableStock(purchases, sales, "母蟹3两", "斤", undefined, losses), 5);
+  assert.equal(availableStock(purchases, sales, "母蟹3两", "斤", undefined, losses, "l"), 7);
+  assert.equal(allocatedCost(purchases, "母蟹3两", "斤", 2), 56);
 
   const accounts = computeAccounts(purchases, sales, {}, losses);
   assert.equal(accounts.cogs, 84);
@@ -325,14 +328,14 @@ test("losses reduce stock and their average cost reduces profit", () => {
 
 test("a date range still uses the average of every purchase, and only counts events inside the range", () => {
   const purchases = [
-    { date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "只", unitPrice: 10 },
-    { date: "2026-11-10", supplier: "阿强", spec: "公蟹4两", quantity: 10, unit: "只", unitPrice: 30 },
+    { date: "2026-11-01", supplier: "老王", spec: "公蟹4两", quantity: 10, unit: "斤", unitPrice: 10 },
+    { date: "2026-11-10", supplier: "阿强", spec: "公蟹4两", quantity: 10, unit: "斤", unitPrice: 30 },
   ];
   const sales = [
-    { date: "2026-11-12", customer: "张记", spec: "公蟹4两", quantity: 4, unit: "只", unitPrice: 50, amountReceived: 80 },
+    { date: "2026-11-12", customer: "张记", spec: "公蟹4两", quantity: 4, unit: "斤", unitPrice: 50, amountReceived: 80 },
   ];
   const losses = [
-    { date: "2026-11-02", spec: "公蟹4两", quantity: 1, unit: "只", note: "" },
+    { date: "2026-11-02", spec: "公蟹4两", quantity: 1, unit: "斤", note: "" },
   ];
   const late = computeAccounts(purchases, sales, { from: "2026-11-11", to: "2026-11-30" }, losses);
   assert.equal(late.cogs, 80);
@@ -356,11 +359,11 @@ test("a date range still uses the average of every purchase, and only counts eve
 
 test("each outgoing line is rounded to the cent before the loss total is added up", () => {
   const purchases = [
-    { date: "2026-11-01", supplier: "老王", spec: "公蟹", quantity: 3, unit: "只", unitPrice: 0.033 },
+    { date: "2026-11-01", supplier: "老王", spec: "公蟹", quantity: 3, unit: "斤", unitPrice: 0.033 },
   ];
   const losses = [
-    { date: "2026-11-02", spec: "公蟹", quantity: 1, unit: "只", note: "" },
-    { date: "2026-11-03", spec: "公蟹", quantity: 1, unit: "只", note: "" },
+    { date: "2026-11-02", spec: "公蟹", quantity: 1, unit: "斤", note: "" },
+    { date: "2026-11-03", spec: "公蟹", quantity: 1, unit: "斤", note: "" },
   ];
   assert.equal(lineTotal(3, 0.033), 0.1);
   const accounts = computeAccounts(purchases, [], {}, losses);
@@ -369,20 +372,20 @@ test("each outgoing line is rounded to the cent before the loss total is added u
 });
 
 test("a loss with no matching purchase costs nothing and still reduces stock", () => {
-  const losses = [{ date: "2026-11-01", spec: "公蟹4两", quantity: 1, unit: "只", note: "" }];
+  const losses = [{ date: "2026-11-01", spec: "公蟹4两", quantity: 1, unit: "斤", note: "" }];
   const inventory = computeInventory([], [], losses);
   assert.equal(inventory[0].remaining, -1);
   assert.equal(inventory[0].level, "negative");
   assert.equal(computeAccounts([], [], {}, losses).loss, 0);
-  assert.equal(allocatedCost([], "公蟹4两", "只", 1), 0);
+  assert.equal(allocatedCost([], "公蟹4两", "斤", 1), 0);
 });
 
 test("editing a sale projects remaining stock after losses, ignoring the sale being edited", () => {
-  const purchases = [{ spec: "公蟹4两", unit: "只", quantity: 10 }];
-  const sales = [{ id: "s1", spec: "公蟹4两", unit: "只", quantity: 4 }];
-  const losses = [{ id: "l1", spec: "公蟹4两", unit: "只", quantity: 1 }];
-  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "只", quantity: 6 }, undefined, losses), -1);
-  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "只", quantity: 6 }, "s1", losses), 3);
+  const purchases = [{ spec: "公蟹4两", unit: "斤", quantity: 10 }];
+  const sales = [{ id: "s1", spec: "公蟹4两", unit: "斤", quantity: 4 }];
+  const losses = [{ id: "l1", spec: "公蟹4两", unit: "斤", quantity: 1 }];
+  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "斤", quantity: 6 }, undefined, losses), -1);
+  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "斤", quantity: 6 }, "s1", losses), 3);
 });
 
 test("old backups without losses or contact lists still import, and record names seed the lists", () => {
@@ -395,6 +398,8 @@ test("old backups without losses or contact lists still import, and record names
   const result = normalizeState(old);
   assert.equal(result.ok, true);
   assert.equal(result.data.version, 2);
+  assert.deepEqual(result.data.purchases, [{ ...old.purchases[0], supplier: "老王" }]);
+  assert.deepEqual(result.data.sales, [{ ...old.sales[0], customer: "张记" }]);
   assert.deepEqual(result.data.losses, []);
   assert.deepEqual(result.data.suppliers, ["老王"]);
   assert.deepEqual(result.data.customers, ["张记"]);
@@ -419,6 +424,9 @@ test("saved contact lists keep their order and pick up names that only appear on
   assert.deepEqual(result.data.customers, ["李老板", "王阿姨"]);
   assert.deepEqual(result.data.suppliers, ["老王", "阿强"]);
   assert.equal(result.data.losses[0].spec, "公蟹4两");
+  assert.equal(result.data.losses[0].unit, "只");
+  assert.equal(result.data.losses[0].quantity, 1);
+  assert.deepEqual(normalizeState(JSON.stringify(result.data)), result);
   assert.equal(result.data.losses[0].note, "死了");
 });
 
@@ -430,4 +438,105 @@ test("a backup with a broken loss is refused, and duplicate ids across losses ar
     losses: [{ id: "same", date: "2026-11-03", spec: "公蟹4两", quantity: 1, unit: "只", note: "" }],
   });
   assert.equal(clash.ok, false);
+});
+
+function mockGlobals(t, globals) {
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    });
+  }
+}
+
+test("saved 只 records can be corrected one at a time through the entry form", async (t) => {
+  const data = sample();
+  const backup = {
+    ...data,
+    purchases: [{ ...data.purchases[0], unit: "只" }],
+    sales: [{ ...data.sales[0], unit: "只" }],
+    losses: [{ ...data.losses[0], unit: "只" }],
+  };
+  const events = {};
+  const fields = [
+    "date", "supplier", "customer", "spec", "quantity", "unitPrice",
+    "payment", "amountReceived", "note",
+  ];
+  class EntryForm {
+    id = "entry-form";
+    elements = Object.fromEntries(fields.map((name) => [name, { value: "" }]));
+    scrollIntoView() {}
+  }
+  const form = new EntryForm();
+  const error = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: (selector) => ({
+      "#entry-form": form,
+      "#form-error": error,
+    })[selector] ?? null,
+  };
+  const setItem = t.mock.fn();
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    window: {},
+    HTMLFormElement: EntryForm,
+    FormData: class {
+      constructor(entry) { this.entry = entry; }
+      entries() {
+        return fields.map((name) => [name, this.entry.elements[name].value]);
+      }
+    },
+    localStorage: { getItem: () => JSON.stringify(backup), setItem },
+  });
+  await import("../src/main.js?legacy-correction");
+  assert.match(app.innerHTML, /待补录斤数（3 笔旧记录）/);
+  assert.equal(setItem.mock.callCount(), 0);
+
+  function edit(kind, id) {
+    const button = { dataset: { edit: kind, id } };
+    events.click({ target: { closest: (selector) => selector === "[data-edit]" ? button : null } });
+  }
+  function submit() {
+    events.submit({ target: form, preventDefault() {} });
+  }
+  function savedState() {
+    return JSON.parse(setItem.mock.calls.at(-1).arguments[1]);
+  }
+
+  edit("purchase", "p1");
+  assert.equal(form.elements.quantity.value, "");
+  assert.equal(form.elements.unitPrice.value, "");
+  assert.doesNotMatch(app.innerHTML, /name="unit"/);
+  submit();
+  assert.match(error.textContent, /数量/);
+  assert.equal(setItem.mock.callCount(), 0);
+  form.elements.quantity.value = "25";
+  form.elements.unitPrice.value = "168";
+  submit();
+  assert.equal(savedState().purchases[0].unit, "斤");
+  assert.equal(savedState().purchases[0].quantity, 25);
+  assert.equal(savedState().sales[0].unit, "只");
+  assert.match(app.innerHTML, /待补录斤数（2 笔旧记录）/);
+
+  edit("sale", "s1");
+  assert.equal(form.elements.quantity.value, "");
+  assert.equal(form.elements.unitPrice.value, "");
+  assert.equal(form.elements.amountReceived.value, "2448");
+  form.elements.quantity.value = "9";
+  form.elements.unitPrice.value = "272";
+  submit();
+  assert.equal(savedState().sales[0].unit, "斤");
+  assert.equal(savedState().sales[0].amountReceived, 2448);
+
+  edit("loss", "l1");
+  assert.equal(form.elements.quantity.value, "");
+  assert.equal(form.elements.note.value, "运输途中死了");
+  form.elements.quantity.value = "1";
+  submit();
+  assert.equal(savedState().losses[0].unit, "斤");
+  assert.match(app.innerHTML, /data-remaining="15"/);
+  assert.doesNotMatch(app.innerHTML, /待补录斤数/);
 });

@@ -335,10 +335,15 @@ function removeRecord(kind, id) {
   if (!confirm(question)) return;
   const key = listKey(kind);
   state = { ...state, [key]: state[key].filter((row) => row.id !== id) };
-  if (view.editing?.id === id) view.editing = null;
+  const deletingEditedRecord = view.editing?.id === id;
+  if (deletingEditedRecord) view.editing = null;
   const saved = saveState(state);
   view.flashId = null;
-  setMessage(saved ? "已删除。库存和账目已经重算。" : "页面上已删除，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad");
+  setMessage(
+    saved ? "已删除。库存和账目已经重算。" : "页面上已删除，但浏览器没能存下来。先别刷新。",
+    saved ? "info" : "bad",
+    { keepForm: !deletingEditedRecord },
+  );
 }
 
 function startEdit(type, id) {

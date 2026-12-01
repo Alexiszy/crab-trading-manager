@@ -64,6 +64,7 @@ function legacySection(records = [], editing) {
             ${kind === "sale" ? ` · 原已收 ${formatMoney(record.amountReceived)}` : ""}
             ${record.note ? ` · ${esc(record.note)}` : ""}
             <button type="button" data-edit="${kind}" data-id="${esc(record.id)}"${editing?.type === kind && editing.id === record.id ? " disabled" : ""}>补录斤数</button>
+            <button type="button" class="quiet-danger" data-delete="${kind}" data-id="${esc(record.id)}">删除</button>
           </li>
         `).join("")}
       </ul>
@@ -372,7 +373,6 @@ function stockSection(model) {
               <h3>${esc(row.spec)}</h3>
               <span class="badge">${LEVEL_TEXT[row.level]}</span>
             </div>
-            <p class="stock-unit">单位：${esc(row.unit)}</p>
             <dl class="stock-nums">
               <div><dt>进货</dt><dd>${formatQty(row.purchased)}</dd></div>
               <div><dt>卖出</dt><dd>${formatQty(row.sold)}</dd></div>

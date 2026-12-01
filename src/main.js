@@ -59,20 +59,24 @@ function buildModel() {
     messageTone: view.messageTone,
     flashId: view.flashId,
     hasRecords: hasLedgerRecords(),
+    legacyRecords: ["purchase", "sale", "loss"].flatMap((kind) =>
+      recordsFor(kind).filter((row) => row.unit === "只")
+        .map((record) => ({ kind, label: labelFor(kind), record })),
+    ),
   };
 
   switch (model.tab) {
     case "purchase":
-      model.purchases = [...state.purchases].sort(byRecent);
+      model.purchases = state.purchases.filter((row) => row.unit === "斤").sort(byRecent);
       model.purchaseTotal = sumTotals(model.purchases);
       break;
     case "sale":
-      model.sales = [...state.sales].sort(byRecent);
+      model.sales = state.sales.filter((row) => row.unit === "斤").sort(byRecent);
       model.saleTotal = sumTotals(model.sales);
       break;
     case "inventory":
       model.inventory = computeInventory(state.purchases, state.sales, state.losses);
-      model.losses = [...state.losses].sort(byRecent).map((row) => ({
+      model.losses = state.losses.filter((row) => row.unit === "斤").sort(byRecent).map((row) => ({
         ...row,
         cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
       }));
@@ -473,9 +477,8 @@ function validate(kind, data) {
   if (!spec) return "请填写规格，比如「公蟹4两」。";
   if (spec.length > 30) return "规格写短一点，30 个字以内就好认。";
   const quantity = parseNumber(data.quantity);
-  if (quantity === null || quantity <= 0) return "数量要填大于 0 的数字，比如 20 或 2.5。";
+  if (quantity === null || roundQty(quantity) <= 0) return "数量要填大于 0 的斤数，保留到小数点后三位。";
   if (quantity > 1000000) return "数量太大了，请核对一下。";
-  if (data.unit !== "只" && data.unit !== "斤") return "单位请选「只」或「斤」。";
   if (kind === "loss" && String(data.note ?? "").trim().length > 80) return "备注写短一点，80 个字以内就好。";
   const unitPrice = parseNumber(data.unitPrice);
   if (kind !== "loss" && (unitPrice === null || unitPrice < 0)) return "单价要填 0 或者更大的数字。";
@@ -497,8 +500,8 @@ function buildRecord(kind, data) {
     id: editingId || crypto.randomUUID(),
     date: data.date,
     spec: data.spec.trim(),
-    quantity: Math.round(quantity * 1000) / 1000,
-    unit: data.unit,
+    quantity: roundQty(quantity),
+    unit: "斤",
   };
   if (kind === "loss") return { ...record, note: String(data.note ?? "").trim() };
   const unitPrice = parseNumber(data.unitPrice);
@@ -531,7 +534,6 @@ function defaultValues() {
     customer: "",
     spec: "",
     quantity: "",
-    unit: "只",
     unitPrice: "",
     payment: "unpaid",
     amountReceived: "",
@@ -543,16 +545,16 @@ function valuesFromRecord(editing) {
   const list = recordsFor(editing.type);
   const record = list.find((row) => row.id === editing.id);
   if (!record) return defaultValues();
+  const legacy = record.unit === "只";
   const total = editing.type === "loss" ? 0 : lineTotal(record.quantity, record.unitPrice);
-  const paid = editing.type === "sale" && Number(record.amountReceived) >= total;
+  const paid = !legacy && editing.type === "sale" && Number(record.amountReceived) >= total;
   return {
     date: record.date,
     supplier: record.supplier || "",
     customer: record.customer || "",
     spec: record.spec,
-    quantity: String(record.quantity),
-    unit: record.unit,
-    unitPrice: editing.type === "loss" ? "" : String(record.unitPrice),
+    quantity: legacy ? "" : String(record.quantity),
+    unitPrice: legacy || editing.type === "loss" ? "" : String(record.unitPrice),
     payment: paid ? "paid" : "unpaid",
     amountReceived: editing.type === "sale" ? String(record.amountReceived ?? 0) : "",
     note: record.note || "",
@@ -569,8 +571,8 @@ function updatePreview() {
   const totalEl = app.querySelector("#total-preview");
   if (view.tab === "inventory") {
     const spec = String(data.spec ?? "").trim();
-    const cost = quantity !== null && (data.unit === "只" || data.unit === "斤")
-      ? allocatedCost(state.purchases, spec, data.unit, quantity)
+    const cost = quantity !== null
+      ? allocatedCost(state.purchases, spec, "斤", quantity)
       : 0;
     if (totalEl) totalEl.textContent = formatMoney(cost);
   } else if (totalEl) {
@@ -588,7 +590,7 @@ function updatePreview() {
 
 function paintStockHint(hint, data, quantity, verb) {
   const spec = String(data.spec ?? "").trim();
-  if (!spec || quantity === null || (data.unit !== "只" && data.unit !== "斤")) {
+  if (!spec || quantity === null) {
     hint.className = "hint";
     hint.textContent = verb === "损耗"
       ? "写好规格和数量后，这里会告诉你损耗之后还剩多少。"
@@ -597,17 +599,17 @@ function paintStockHint(hint, data, quantity, verb) {
   }
   const excludeSaleId = view.editing?.type === "sale" ? view.editing.id : undefined;
   const excludeLossId = view.editing?.type === "loss" ? view.editing.id : undefined;
-  const have = availableStock(state.purchases, state.sales, spec, data.unit, excludeSaleId, state.losses, excludeLossId);
+  const have = availableStock(state.purchases, state.sales, spec, "斤", excludeSaleId, state.losses, excludeLossId);
   if (have === null || !Number.isFinite(quantity)) return;
   const remaining = roundQty(have - quantity);
   if (remaining < 0) {
     hint.className = "hint warn";
     const tail = verb === "损耗" ? "可以照记。" : "可以照记，但请核对是不是漏了进货。";
-    hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔${verb} ${formatQty(quantity)} ${data.unit} 后，会变成 ${formatQty(remaining)} ${data.unit}。${tail}`;
+    hint.textContent = `现在有 ${formatQty(have)} 斤。这笔${verb} ${formatQty(quantity)} 斤后，会变成 ${formatQty(remaining)} 斤。${tail}`;
     return;
   }
   hint.className = "hint ok";
-  hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔${verb}之后还剩 ${formatQty(remaining)} ${data.unit}。`;
+  hint.textContent = `现在有 ${formatQty(have)} 斤。这笔${verb}之后还剩 ${formatQty(remaining)} 斤。`;
 }
 
 function rememberForm() {

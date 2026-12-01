@@ -43,8 +43,31 @@ export function renderApp(model) {
       </div>
       ${model.message ? `<p id="status" class="status status-${esc(model.messageTone)}" role="status">${esc(model.message)}</p>` : ""}
       ${model.hasRecords ? "" : `<p class="guide">还没有你的账。先在「进货」里记下第一笔买入；想先熟悉页面，点「看看示例」。</p>`}
+      ${legacySection(model.legacyRecords, model.editing)}
       <main id="panel">${panel(model)}</main>
     </div>
+  `;
+}
+
+function legacySection(records = [], editing) {
+  if (!records.length) return "";
+  return `
+    <section class="card" aria-labelledby="legacy-heading">
+      <h2 id="legacy-heading">待补录斤数（${records.length} 笔旧记录）</h2>
+      <p class="hint">这些记录原来按「只」记账，暂未计入库存和账目。请逐笔填写实际斤数，进货和卖货还需填写每斤单价。</p>
+      <ul>
+        ${records.map(({ kind, label, record }) => `
+          <li>
+            ${label} · ${formatDate(record.date)} · ${esc(record.spec)} · ${formatQty(record.quantity)} 只
+            ${record.supplier || record.customer ? ` · ${esc(record.supplier || record.customer)}` : ""}
+            ${record.unitPrice === undefined ? "" : ` · 原单价 ${formatMoney(record.unitPrice)}/只`}
+            ${kind === "sale" ? ` · 原已收 ${formatMoney(record.amountReceived)}` : ""}
+            ${record.note ? ` · ${esc(record.note)}` : ""}
+            <button type="button" data-edit="${kind}" data-id="${esc(record.id)}"${editing?.type === kind && editing.id === record.id ? " disabled" : ""}>补录斤数</button>
+          </li>
+        `).join("")}
+      </ul>
+    </section>
   `;
 }
 
@@ -96,25 +119,17 @@ function tradePanel(model, kind) {
             <label>规格
               <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
             </label>
-            <div class="split">
-              <label>数量
-                <input name="quantity" type="text" inputmode="decimal" placeholder="例如：20" required>
-              </label>
-              <label>单位
-                <select name="unit">
-                  <option value="只">只</option>
-                  <option value="斤">斤</option>
-                </select>
-              </label>
-            </div>
-            <label>单价（元）
+            <label>数量（斤）
+              <input name="quantity" type="text" inputmode="decimal" placeholder="例如：20" required>
+            </label>
+            <label>单价（元/斤）
               <input name="unitPrice" type="text" inputmode="decimal" placeholder="例如：45" required>
             </label>
             ${isPurchase ? "" : paymentFields()}
           </div>
           ${specChoices(model.specs, isPurchase)}
           <p class="total-line">本笔合计 <strong id="total-preview">${formatMoney(0)}</strong></p>
-          ${isPurchase ? `<p class="hint">按只卖和按斤卖要分开记，库存才不会算到一起。</p>` : `<p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你卖完还剩多少。</p>`}
+          ${isPurchase ? "" : `<p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你卖完还剩多少。</p>`}
           <p id="form-error" class="form-error" hidden></p>
           <div class="form-actions">
             <button type="submit" class="primary">${submitLabel}</button>
@@ -270,24 +285,16 @@ function lossForm(model, editing) {
           <label>规格
             <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
           </label>
-          <div class="split">
-            <label>数量
-              <input name="quantity" type="text" inputmode="decimal" placeholder="例如：2" required>
-            </label>
-            <label>单位
-              <select name="unit">
-                <option value="只">只</option>
-                <option value="斤">斤</option>
-              </select>
-            </label>
-          </div>
+          <label>数量（斤）
+            <input name="quantity" type="text" inputmode="decimal" placeholder="例如：2" required>
+          </label>
           <label>备注（可以不填）
             <input name="note" type="text" maxlength="80" placeholder="例如：运输途中死了">
           </label>
         </div>
         ${specChoices(model.specs, false)}
         <p class="total-line">按平均进价 <strong id="total-preview">${formatMoney(0)}</strong></p>
-        <p class="hint">金额用这种规格、这个单位的全部进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。</p>
+        <p class="hint">金额用这种规格的全部按斤进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。</p>
         <p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你损耗之后还剩多少。</p>
         <p id="form-error" class="form-error" hidden></p>
         <div class="form-actions">
@@ -356,7 +363,7 @@ function stockSection(model) {
   return `
     <section class="card">
       <h2>当前库存</h2>
-      <p class="hint">按「规格 + 单位」计算：进货减去卖货，再减去损耗。同一种蟹，按只和按斤会分成两行。剩余不超过 ${LOW_STOCK_AT} 会标成偏低，卖超了会标成已超卖。</p>
+      <p class="hint">按规格计算：进货减去卖货，再减去损耗，单位为斤。剩余不超过 ${LOW_STOCK_AT} 会标成偏低，卖超了会标成已超卖。</p>
       <p class="summary" data-testid="inventory-summary">${summary}</p>
       <div class="stock-grid">
         ${rows.map((row) => `
@@ -454,7 +461,7 @@ function profitSection(model) {
         <small>销售收入减去卖出成本和损耗</small>
       </article>
     </section>
-    <p class="hint profit-note" data-testid="profit-method">同一规格、同一单位（只和斤分开）用全部进货金额除以数量得到平均进价，毛利只扣掉卖掉的和损耗的成本，库存里的蟹不扣。</p>
+    <p class="hint profit-note" data-testid="profit-method">同一规格用全部按斤进货金额除以进货斤数得到平均进价，毛利只扣掉卖掉的和损耗的成本，库存里的蟹不扣。</p>
     <p class="spending" data-testid="stat-spending" data-value="${accounts.purchaseSpending}">这段时间进货一共花了 <strong>${formatMoney(accounts.purchaseSpending)}</strong>。还没卖掉的蟹留在库存里，不从毛利里扣。</p>
     <section class="card">
       <div class="list-head">

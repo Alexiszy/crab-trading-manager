@@ -3,7 +3,7 @@
 export const LOW_STOCK_AT = 10;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const UNITS = new Set(["只", "斤"]);
+const BACKUP_UNITS = new Set(["只", "斤"]);
 const compareChinese = new Intl.Collator("zh-CN").compare;
 const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
 
@@ -13,23 +13,23 @@ const SAMPLE = {
   suppliers: ["阳澄湖老王", "洪泽湖阿强", "太湖蟹农小周"],
   customers: ["张记酒店", "李老板", "城南饭店", "王阿姨", "夜宵摊老陈"],
   purchases: [
-    { id: "p1", date: "2026-11-18", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 100, unit: "只", unitPrice: 42 },
-    { id: "p2", date: "2026-11-18", supplier: "阳澄湖老王", spec: "母蟹3两", quantity: 80, unit: "只", unitPrice: 28 },
+    { id: "p1", date: "2026-11-18", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 100, unit: "斤", unitPrice: 42 },
+    { id: "p2", date: "2026-11-18", supplier: "阳澄湖老王", spec: "母蟹3两", quantity: 80, unit: "斤", unitPrice: 28 },
     { id: "p3", date: "2026-11-21", supplier: "洪泽湖阿强", spec: "公蟹5两", quantity: 30, unit: "斤", unitPrice: 160 },
-    { id: "p4", date: "2026-11-25", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 40, unit: "只", unitPrice: 44 },
-    { id: "p5", date: "2026-11-26", supplier: "太湖蟹农小周", spec: "母蟹4两", quantity: 12, unit: "只", unitPrice: 36 },
-    { id: "p6", date: "2026-11-20", supplier: "太湖蟹农小周", spec: "公蟹3两", quantity: 15, unit: "只", unitPrice: 30 },
+    { id: "p4", date: "2026-11-25", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 40, unit: "斤", unitPrice: 44 },
+    { id: "p5", date: "2026-11-26", supplier: "太湖蟹农小周", spec: "母蟹4两", quantity: 12, unit: "斤", unitPrice: 36 },
+    { id: "p6", date: "2026-11-20", supplier: "太湖蟹农小周", spec: "公蟹3两", quantity: 15, unit: "斤", unitPrice: 30 },
   ],
   sales: [
-    { id: "s1", date: "2026-11-19", customer: "张记酒店", spec: "公蟹4两", quantity: 36, unit: "只", unitPrice: 68, amountReceived: 2448 },
-    { id: "s2", date: "2026-11-22", customer: "李老板", spec: "母蟹3两", quantity: 20, unit: "只", unitPrice: 48, amountReceived: 0 },
+    { id: "s1", date: "2026-11-19", customer: "张记酒店", spec: "公蟹4两", quantity: 36, unit: "斤", unitPrice: 68, amountReceived: 2448 },
+    { id: "s2", date: "2026-11-22", customer: "李老板", spec: "母蟹3两", quantity: 20, unit: "斤", unitPrice: 48, amountReceived: 0 },
     { id: "s3", date: "2026-11-24", customer: "城南饭店", spec: "公蟹5两", quantity: 10, unit: "斤", unitPrice: 240, amountReceived: 1000 },
-    { id: "s4", date: "2026-11-27", customer: "张记酒店", spec: "公蟹4两", quantity: 50, unit: "只", unitPrice: 70, amountReceived: 3500 },
-    { id: "s5", date: "2026-11-28", customer: "王阿姨", spec: "母蟹4两", quantity: 10, unit: "只", unitPrice: 58, amountReceived: 200 },
-    { id: "s6", date: "2026-11-29", customer: "夜宵摊老陈", spec: "公蟹3两", quantity: 18, unit: "只", unitPrice: 55, amountReceived: 0 },
+    { id: "s4", date: "2026-11-27", customer: "张记酒店", spec: "公蟹4两", quantity: 50, unit: "斤", unitPrice: 70, amountReceived: 3500 },
+    { id: "s5", date: "2026-11-28", customer: "王阿姨", spec: "母蟹4两", quantity: 10, unit: "斤", unitPrice: 58, amountReceived: 200 },
+    { id: "s6", date: "2026-11-29", customer: "夜宵摊老陈", spec: "公蟹3两", quantity: 18, unit: "斤", unitPrice: 55, amountReceived: 0 },
   ],
   losses: [
-    { id: "l1", date: "2026-11-23", spec: "公蟹4两", quantity: 4, unit: "只", note: "运输途中死了" },
+    { id: "l1", date: "2026-11-23", spec: "公蟹4两", quantity: 4, unit: "斤", note: "运输途中死了" },
   ],
 };
 
@@ -73,10 +73,9 @@ export function computeInventory(purchases, sales, losses = []) {
   const bump = (row, field) => {
     const spec = text(row.spec);
     const unit = row.unit;
-    if (!spec || !UNITS.has(unit)) return;
-    const key = poolKey(spec, unit);
-    if (!map.has(key)) map.set(key, { spec, unit, purchased: 0, sold: 0, lost: 0 });
-    map.get(key)[field] += Number(row.quantity) || 0;
+    if (!spec || unit !== "斤") return;
+    if (!map.has(spec)) map.set(spec, { spec, unit, purchased: 0, sold: 0, lost: 0 });
+    map.get(spec)[field] += Number(row.quantity) || 0;
   };
   for (const row of purchases) bump(row, "purchased");
   for (const row of sales) bump(row, "sold");
@@ -92,15 +91,13 @@ export function computeInventory(purchases, sales, losses = []) {
     .sort((a, b) => {
       const byLevel = LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level];
       if (byLevel !== 0) return byLevel;
-      const bySpec = compareChinese(a.spec, b.spec);
-      if (bySpec !== 0) return bySpec;
-      return compareChinese(a.unit, b.unit);
+      return compareChinese(a.spec, b.spec);
     });
 }
 
 export function availableStock(purchases, sales, spec, unit, excludeSaleId, losses = [], excludeLossId) {
   const name = text(spec);
-  if (!name || !UNITS.has(unit)) return null;
+  if (!name || unit !== "斤") return null;
   let purchased = 0;
   let sold = 0;
   let lost = 0;
@@ -124,7 +121,7 @@ export function availableStock(purchases, sales, spec, unit, excludeSaleId, loss
 
 export function projectedRemaining(purchases, sales, draft, excludeSaleId, losses = []) {
   const quantity = Number(draft.quantity);
-  if (!text(draft.spec) || !UNITS.has(draft.unit) || !Number.isFinite(quantity)) return null;
+  if (!text(draft.spec) || draft.unit !== "斤" || !Number.isFinite(quantity)) return null;
   const have = availableStock(purchases, sales, draft.spec, draft.unit, excludeSaleId, losses);
   if (have === null) return null;
   return roundQty(have - quantity);
@@ -152,10 +149,10 @@ export function computeAccounts(purchases, sales, range = {}, losses = []) {
       supplierTotals: [],
     };
   }
-  const chosenPurchases = purchases.filter((row) => inRange(row.date, from, to));
-  const chosenSales = sales.filter((row) => inRange(row.date, from, to));
-  const chosenLosses = losses.filter((row) => inRange(row.date, from, to));
-  // Average cost uses every purchase of that spec and unit, including purchases
+  const chosenPurchases = purchases.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
+  const chosenSales = sales.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
+  const chosenLosses = losses.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
+  // Average cost uses every purchase of that spec in 斤, including purchases
   // outside the selected dates, so earlier stock still has a cost when it is sold.
   const pools = costPools(purchases);
   const revenueCents = sumCents(chosenSales.map((row) => lineTotal(row.quantity, row.unitPrice)));
@@ -231,10 +228,9 @@ function costPools(purchases) {
   for (const row of purchases) {
     const spec = text(row.spec);
     const unit = row.unit;
-    if (!spec || !UNITS.has(unit)) continue;
-    const key = poolKey(spec, unit);
-    if (!map.has(key)) map.set(key, { quantity: 0, costCents: 0 });
-    const pool = map.get(key);
+    if (!spec || unit !== "斤") continue;
+    if (!map.has(spec)) map.set(spec, { quantity: 0, costCents: 0 });
+    const pool = map.get(spec);
     pool.quantity = roundQty(pool.quantity + (Number(row.quantity) || 0));
     pool.costCents += Math.round(lineTotal(row.quantity, row.unitPrice) * 100);
   }
@@ -244,14 +240,10 @@ function costPools(purchases) {
 function allocatedCents(pools, spec, unit, quantity) {
   const name = text(spec);
   const qty = Number(quantity) || 0;
-  if (!name || !UNITS.has(unit) || qty === 0) return 0;
-  const pool = pools.get(poolKey(name, unit));
+  if (!name || unit !== "斤" || qty === 0) return 0;
+  const pool = pools.get(name);
   if (!pool || pool.quantity <= 0) return 0;
   return Math.round((qty * pool.costCents) / pool.quantity);
-}
-
-function poolKey(spec, unit) {
-  return `${spec}\u0000${unit}`;
 }
 
 function totalsByCustomer(sales) {
@@ -341,7 +333,7 @@ function normalizePurchase(row) {
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
   const unitPrice = Number(row.unitPrice);
-  if (!isDate(date) || !supplier || !spec || !UNITS.has(row.unit)) return null;
+  if (!isDate(date) || !supplier || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
   return {
@@ -362,7 +354,7 @@ function normalizeSale(row) {
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
   const unitPrice = Number(row.unitPrice);
-  if (!isDate(date) || !customer || !spec || !UNITS.has(row.unit)) return null;
+  if (!isDate(date) || !customer || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
   const rawReceived = row.amountReceived;
@@ -386,7 +378,7 @@ function normalizeLoss(row) {
   const date = text(row.date);
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
-  if (!isDate(date) || !spec || !UNITS.has(row.unit)) return null;
+  if (!isDate(date) || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   const note = typeof row.note === "string" ? row.note.trim().slice(0, 80) : "";
   return {

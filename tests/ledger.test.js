@@ -62,30 +62,31 @@ test("inventory is purchased minus sold minus losses, using 斤", () => {
   assert.equal(rows[1].level, "low");
 });
 
-test("a sale projects the stock that would remain, ignoring the sale being edited", () => {
-  const { purchases, sales } = sample();
+test("a sale projects the stock after losses, ignoring the sale being edited", () => {
+  const { purchases, sales, losses } = sample();
   const fresh = projectedRemaining(purchases, sales, {
     spec: "公蟹4两",
     unit: "斤",
     quantity: 60,
-  });
-  assert.equal(fresh, -6);
+  }, undefined, losses);
+  assert.equal(fresh, -10);
 
   const editingHotelSale = projectedRemaining(
     purchases,
     sales,
     { spec: "公蟹4两", unit: "斤", quantity: 40 },
     "s1",
+    losses,
   );
-  // Without s1 (36), stock is 54 + 36 = 90, then this draft sells 40.
-  assert.equal(editingHotelSale, 50);
+  // Without s1 (36), stock is 54 + 36 - 4 = 86, then this draft sells 40.
+  assert.equal(editingHotelSale, 46);
 
   assert.equal(
-    projectedRemaining(purchases, sales, { spec: "母蟹2两", unit: "斤", quantity: 1 }),
+    projectedRemaining(purchases, sales, { spec: "母蟹2两", unit: "斤", quantity: 1 }, undefined, losses),
     -1,
   );
   assert.equal(
-    projectedRemaining(purchases, sales, { spec: "", unit: "斤", quantity: 1 }),
+    projectedRemaining(purchases, sales, { spec: "", unit: "斤", quantity: 1 }, undefined, losses),
     null,
   );
 });
@@ -538,5 +539,72 @@ test("saved 只 records can be corrected one at a time through the entry form", 
   submit();
   assert.equal(savedState().losses[0].unit, "斤");
   assert.match(app.innerHTML, /data-remaining="15"/);
+  assert.doesNotMatch(app.innerHTML, /待补录斤数/);
+});
+
+test("pending 只 records can be deleted individually after confirmation", async (t) => {
+  const data = sample();
+  const backup = {
+    ...data,
+    purchases: [{ ...data.purchases[0], unit: "只" }, ...data.purchases.slice(1)],
+    sales: [{ ...data.sales[0], unit: "只" }, ...data.sales.slice(1)],
+    losses: [{ ...data.losses[0], unit: "只" }, ...data.losses.slice(1)],
+  };
+  const events = {};
+  const form = {
+    elements: { note: { value: "" } },
+    scrollIntoView() {},
+  };
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: (selector) => selector === "#entry-form" ? form : null,
+  };
+  const confirm = t.mock.fn(() => true);
+  confirm.mock.mockImplementationOnce(() => false);
+  const setItem = t.mock.fn();
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    window: {},
+    confirm,
+    FormData: class {
+      entries() { return [["note", form.elements.note.value]]; }
+    },
+    localStorage: { getItem: () => JSON.stringify(backup), setItem },
+  });
+  await import("../src/main.js?legacy-deletion");
+
+  function clickDelete(kind, id) {
+    const button = { dataset: { delete: kind, id } };
+    events.click({ target: { closest: (selector) => selector === "[data-delete]" ? button : null } });
+  }
+
+  const originalView = app.innerHTML;
+  clickDelete("purchase", "p1");
+  assert.match(confirm.mock.calls[0].arguments[0], /删除.*进货.*只.*？/);
+  assert.equal(setItem.mock.callCount(), 0);
+  assert.equal(app.innerHTML, originalView);
+
+  const edit = { dataset: { edit: "loss", id: "l1" } };
+  events.click({ target: { closest: (selector) => selector === "[data-edit]" ? edit : null } });
+  assert.equal(form.elements.note.value, "运输途中死了");
+
+  let remaining = 3;
+  for (const [kind, key, id] of [
+    ["purchase", "purchases", "p1"],
+    ["sale", "sales", "s1"],
+    ["loss", "losses", "l1"],
+  ]) {
+    const button = `data-delete="${kind}" data-id="${id}">删除</button>`;
+    assert.ok(app.innerHTML.includes(button));
+    clickDelete(kind, id);
+    remaining -= 1;
+    assert.equal(setItem.mock.callCount(), 3 - remaining);
+    const saved = JSON.parse(setItem.mock.calls.at(-1).arguments[1]);
+    assert.deepEqual(saved[key], backup[key].slice(1));
+    assert.ok(!app.innerHTML.includes(button));
+    if (remaining) assert.ok(app.innerHTML.includes(`待补录斤数（${remaining} 笔旧记录）`));
+  }
+  assert.equal(confirm.mock.callCount(), 4);
+  assert.equal(form.elements.note.value, "");
   assert.doesNotMatch(app.innerHTML, /待补录斤数/);
 });

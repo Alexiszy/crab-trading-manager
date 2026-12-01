@@ -60,7 +60,7 @@ h3 { font-size: 1.08rem; }
 
 .crab-mark { width: 64px; height: 64px; flex: none; }
 
-.brand p, .hint, .summary, .record-date, .stock-unit, .stat small, .owed p {
+.brand p, .hint, .summary, .record-date, .stat small, .owed p {
   color: var(--ink-soft);
 }
 

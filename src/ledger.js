@@ -4,6 +4,7 @@ export const LOW_STOCK_AT = 10;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UNITS = new Set(["只", "斤"]);
+const compareChinese = new Intl.Collator("zh-CN").compare;
 const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
 
 const SAMPLE = {
@@ -81,21 +82,28 @@ export function computeInventory(purchases, sales) {
     .sort((a, b) => {
       const byLevel = LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level];
       if (byLevel !== 0) return byLevel;
-      const bySpec = a.spec.localeCompare(b.spec, "zh-CN");
+      const bySpec = compareChinese(a.spec, b.spec);
       if (bySpec !== 0) return bySpec;
-      return a.unit.localeCompare(b.unit, "zh-CN");
+      return compareChinese(a.unit, b.unit);
     });
 }
 
 export function availableStock(purchases, sales, spec, unit, excludeSaleId) {
   const name = text(spec);
   if (!name || !UNITS.has(unit)) return null;
-  const rows = computeInventory(
-    purchases,
-    sales.filter((sale) => sale.id !== excludeSaleId),
-  );
-  const found = rows.find((row) => row.spec === name && row.unit === unit);
-  return found ? found.remaining : 0;
+  let purchased = 0;
+  let sold = 0;
+  for (const row of purchases) {
+    if (row.unit === unit && text(row.spec) === name) {
+      purchased += Number(row.quantity) || 0;
+    }
+  }
+  for (const row of sales) {
+    if (row.id !== excludeSaleId && row.unit === unit && text(row.spec) === name) {
+      sold += Number(row.quantity) || 0;
+    }
+  }
+  return roundQty(roundQty(purchased) - roundQty(sold));
 }
 
 export function projectedRemaining(purchases, sales, draft, excludeSaleId) {
@@ -176,7 +184,7 @@ function owedByCustomer(sales) {
     row.owed = Math.round((row.owed + owed) * 100) / 100;
     row.saleCount += 1;
   }
-  return [...map.values()].sort((a, b) => b.owed - a.owed || a.customer.localeCompare(b.customer, "zh-CN"));
+  return [...map.values()].sort((a, b) => b.owed - a.owed || compareChinese(a.customer, b.customer));
 }
 
 function amountOwed(sale) {
@@ -261,15 +269,15 @@ function normalizeSale(row) {
 }
 
 function collectSpecs(rawSpecs, purchases, sales) {
-  const specs = [];
+  const specs = new Set();
   const push = (value) => {
     const spec = text(value);
-    if (spec && !specs.includes(spec)) specs.push(spec);
+    if (spec) specs.add(spec);
   };
   if (Array.isArray(rawSpecs)) rawSpecs.forEach(push);
   purchases.forEach((row) => push(row.spec));
   sales.forEach((row) => push(row.spec));
-  return specs;
+  return [...specs];
 }
 
 function cleanId(id) {

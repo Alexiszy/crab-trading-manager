@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  availableStock,
   computeAccounts,
   computeInventory,
   lineTotal,
@@ -10,6 +11,33 @@ import {
 } from "../src/ledger.js";
 
 const sample = () => sampleData();
+
+test("saving a sale with a text quantity warns when it exceeds stock", async (t) => {
+  const app = { addEventListener() {}, querySelector: () => null };
+  const confirm = t.mock.fn(() => false);
+  const setItem = t.mock.fn();
+  const globals = {
+    document: { querySelector: () => app },
+    window: {},
+    localStorage: { getItem: () => JSON.stringify(sample()), setItem },
+    confirm,
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    });
+  }
+
+  const { saveSale } = await import("../src/main.js");
+  saveSale({ id: "new-sale", spec: "母蟹4两", unit: "只", quantity: "10" });
+
+  assert.equal(confirm.mock.callCount(), 1);
+  assert.match(confirm.mock.calls[0].arguments[0], /母蟹4两 \/ 只」变成 -8/);
+  assert.equal(setItem.mock.callCount(), 0);
+});
 
 test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(36, 68), 2448);
@@ -64,6 +92,22 @@ test("a sale projects the stock that would remain, ignoring the sale being edite
     projectedRemaining(purchases, sales, { spec: "", unit: "只", quantity: 1 }),
     null,
   );
+});
+
+test("stock lookup rounds purchases and sales separately and matches only the requested spec and unit", () => {
+  const purchases = [
+    { spec: " 公蟹4两 ", unit: "只", quantity: 1.0006 },
+    { spec: "公蟹4两", unit: "斤", quantity: 10 },
+    { spec: "公蟹5两", unit: "只", quantity: 20 },
+  ];
+  const sales = [
+    { id: "s1", spec: "公蟹4两", unit: "只", quantity: 0.0004 },
+    { id: "s2", spec: "公蟹4两", unit: "只", quantity: 0.5 },
+  ];
+
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "只"), 0.501);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "只", "s2"), 1.001);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤"), 10);
 });
 
 test("accounts sum all purchases as cost and all sales as revenue", () => {

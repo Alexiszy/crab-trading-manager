@@ -6,7 +6,7 @@ import {
   emptyState,
   lineTotal,
   normalizeState,
-  projectedRemaining,
+  roundQty,
   sampleData,
 } from "./ledger.js";
 import { loadRaw, saveState } from "./store.js";
@@ -45,24 +45,35 @@ function boot() {
 }
 
 function buildModel() {
-  const purchases = [...state.purchases].sort(byRecent);
-  const sales = [...state.sales].sort(byRecent);
-  return {
+  const model = {
     tab: view.tab,
     editing: view.editing,
     specs: state.specs,
-    purchases,
-    sales,
-    purchaseTotal: sumTotals(purchases),
-    saleTotal: sumTotals(sales),
-    inventory: computeInventory(state.purchases, state.sales),
-    accounts: computeAccounts(state.purchases, state.sales, view.range),
     range: view.range,
     message: view.message,
     messageTone: view.messageTone,
     flashId: view.flashId,
     hasRecords: state.purchases.length + state.sales.length > 0,
   };
+
+  switch (model.tab) {
+    case "purchase":
+      model.purchases = [...state.purchases].sort(byRecent);
+      model.purchaseTotal = sumTotals(model.purchases);
+      break;
+    case "sale":
+      model.sales = [...state.sales].sort(byRecent);
+      model.saleTotal = sumTotals(model.sales);
+      break;
+    case "inventory":
+      model.inventory = computeInventory(state.purchases, state.sales);
+      break;
+    case "accounts":
+      model.accounts = computeAccounts(state.purchases, state.sales, model.range);
+      break;
+  }
+
+  return model;
 }
 
 function render() {
@@ -199,17 +210,17 @@ function savePurchase(record) {
   commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
 }
 
-function saveSale(record) {
+export function saveSale(record) {
   const wasEditing = view.editing?.type === "sale";
   const excludeId = wasEditing ? record.id : undefined;
-  const remaining = projectedRemaining(state.purchases, state.sales, record, excludeId);
-  if (remaining !== null && remaining < 0) {
-    const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId);
-    const worse = have === null || remaining < have;
-    if (worse) {
-      const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
-      if (!ok) return;
-    }
+  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId);
+  const quantity = Number(record.quantity);
+  const remaining = have === null || !Number.isFinite(quantity)
+    ? null
+    : roundQty(have - quantity);
+  if (remaining !== null && remaining < 0 && remaining < have) {
+    const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
+    if (!ok) return;
   }
   const next = replaceRecord(state.sales, record);
   commitRecords("sales", next, record, wasEditing ? "已保存修改。" : "已记下这笔卖货。");
@@ -492,8 +503,8 @@ function paintStockHint(hint, data, quantity) {
   }
   const excludeId = view.editing?.type === "sale" ? view.editing.id : undefined;
   const have = availableStock(state.purchases, state.sales, spec, data.unit, excludeId);
-  const remaining = projectedRemaining(state.purchases, state.sales, { spec, unit: data.unit, quantity }, excludeId);
-  if (have === null || remaining === null) return;
+  if (have === null || !Number.isFinite(quantity)) return;
+  const remaining = roundQty(have - quantity);
   if (remaining < 0) {
     hint.className = "hint warn";
     hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔卖掉 ${formatQty(quantity)} ${data.unit} 后，会变成 ${formatQty(remaining)} ${data.unit}。可以照记，但请核对是不是漏了进货。`;

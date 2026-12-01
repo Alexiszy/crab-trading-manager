@@ -210,13 +210,14 @@ function savePurchase(record) {
   commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
 }
 
-function saveSale(record) {
+export function saveSale(record) {
   const wasEditing = view.editing?.type === "sale";
   const excludeId = wasEditing ? record.id : undefined;
   const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId);
-  const remaining = have === null || !Number.isFinite(record.quantity)
+  const quantity = Number(record.quantity);
+  const remaining = have === null || !Number.isFinite(quantity)
     ? null
-    : roundQty(have - record.quantity);
+    : roundQty(have - quantity);
   if (remaining !== null && remaining < 0 && remaining < have) {
     const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
     if (!ok) return;

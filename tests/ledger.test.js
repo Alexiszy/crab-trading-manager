@@ -12,6 +12,33 @@ import {
 
 const sample = () => sampleData();
 
+test("saving a sale with a text quantity warns when it exceeds stock", async (t) => {
+  const app = { addEventListener() {}, querySelector: () => null };
+  const confirm = t.mock.fn(() => false);
+  const setItem = t.mock.fn();
+  const globals = {
+    document: { querySelector: () => app },
+    window: {},
+    localStorage: { getItem: () => JSON.stringify(sample()), setItem },
+    confirm,
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    });
+  }
+
+  const { saveSale } = await import("../src/main.js");
+  saveSale({ id: "new-sale", spec: "母蟹4两", unit: "只", quantity: "10" });
+
+  assert.equal(confirm.mock.callCount(), 1);
+  assert.match(confirm.mock.calls[0].arguments[0], /母蟹4两 \/ 只」变成 -8/);
+  assert.equal(setItem.mock.callCount(), 0);
+});
+
 test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(36, 68), 2448);
   assert.equal(lineTotal(10, 240), 2400);

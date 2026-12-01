@@ -1,5 +1,6 @@
 import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
 import {
+  allocatedCost,
   availableStock,
   computeAccounts,
   computeInventory,
@@ -16,6 +17,7 @@ const app = document.querySelector("#app");
 
 const view = {
   tab: "purchase",
+  accountsView: "profit",
   editing: null,
   form: null,
   range: { from: "", to: "" },
@@ -47,13 +49,16 @@ function boot() {
 function buildModel() {
   const model = {
     tab: view.tab,
+    accountsView: view.accountsView,
     editing: view.editing,
     specs: state.specs,
+    customers: state.customers,
+    suppliers: state.suppliers,
     range: view.range,
     message: view.message,
     messageTone: view.messageTone,
     flashId: view.flashId,
-    hasRecords: state.purchases.length + state.sales.length > 0,
+    hasRecords: hasLedgerRecords(),
   };
 
   switch (model.tab) {
@@ -66,11 +71,19 @@ function buildModel() {
       model.saleTotal = sumTotals(model.sales);
       break;
     case "inventory":
-      model.inventory = computeInventory(state.purchases, state.sales);
+      model.inventory = computeInventory(state.purchases, state.sales, state.losses);
+      model.losses = [...state.losses].sort(byRecent).map((row) => ({
+        ...row,
+        cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
+      }));
       break;
     case "accounts":
-      model.accounts = computeAccounts(state.purchases, state.sales, model.range);
+      model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);
       break;
+    default: {
+      const unknown = model.tab;
+      throw new Error(`未知分页: ${unknown}`);
+    }
   }
 
   return model;
@@ -88,6 +101,17 @@ function onClick(event) {
   const tab = event.target.closest("[data-tab]");
   if (tab) {
     setTab(tab.dataset.tab);
+    return;
+  }
+  const accountsView = event.target.closest("[data-accounts]");
+  if (accountsView) {
+    const next = accountsView.dataset.accounts;
+    if (next !== "profit" && next !== "customers" && next !== "suppliers") return;
+    if (next === view.accountsView) return;
+    view.accountsView = next;
+    view.message = "";
+    render();
+    window.scrollTo(0, 0);
     return;
   }
   if (event.target.closest("#load-sample")) {
@@ -115,7 +139,17 @@ function onClick(event) {
   }
   const fill = event.target.closest("[data-fill-spec]");
   if (fill) {
-    fillSpec(fill.dataset.fillSpec);
+    fillField("spec", fill.dataset.fillSpec);
+    return;
+  }
+  const fillSupplier = event.target.closest("[data-fill-supplier]");
+  if (fillSupplier) {
+    fillField("supplier", fillSupplier.dataset.fillSupplier);
+    return;
+  }
+  const fillCustomer = event.target.closest("[data-fill-customer]");
+  if (fillCustomer) {
+    fillField("customer", fillCustomer.dataset.fillCustomer);
     return;
   }
   const removeSpecButton = event.target.closest("[data-remove-spec]");
@@ -180,22 +214,36 @@ function setTab(tab) {
   view.tab = tab;
   view.form = null;
   view.flashId = null;
-  if (view.editing && view.editing.type !== tab) view.editing = null;
+  if (view.editing && tabForEditing(view.editing.type) !== tab) view.editing = null;
   view.message = "";
   render();
+  window.scrollTo(0, 0);
 }
 
 function saveEntry(formData) {
   const data = Object.fromEntries(formData.entries());
-  const kind = view.tab === "sale" ? "sale" : "purchase";
+  const kind = kindForTab(view.tab);
   const error = validate(kind, data);
   if (error) {
     showFormError(error);
     return;
   }
   const record = buildRecord(kind, data);
-  if (kind === "purchase") savePurchase(record);
-  else saveSale(record);
+  switch (kind) {
+    case "purchase":
+      savePurchase(record);
+      break;
+    case "sale":
+      saveSale(record);
+      break;
+    case "loss":
+      saveLoss(record);
+      break;
+    default: {
+      const unknown = kind;
+      throw new Error(`未知记录: ${unknown}`);
+    }
+  }
 }
 
 function savePurchase(record) {
@@ -213,7 +261,7 @@ function savePurchase(record) {
 export function saveSale(record) {
   const wasEditing = view.editing?.type === "sale";
   const excludeId = wasEditing ? record.id : undefined;
-  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId);
+  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId, state.losses);
   const quantity = Number(record.quantity);
   const remaining = have === null || !Number.isFinite(quantity)
     ? null
@@ -226,11 +274,33 @@ export function saveSale(record) {
   commitRecords("sales", next, record, wasEditing ? "已保存修改。" : "已记下这笔卖货。");
 }
 
+function saveLoss(record) {
+  const wasEditing = view.editing?.type === "loss";
+  const excludeId = wasEditing ? record.id : undefined;
+  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, undefined, state.losses, excludeId);
+  const quantity = Number(record.quantity);
+  const remaining = have === null || !Number.isFinite(quantity) ? null : roundQty(have - quantity);
+  if (remaining !== null && remaining < 0 && remaining < have) {
+    const ok = confirm(`按目前库存，这笔损耗会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记。仍要保存吗？`);
+    if (!ok) return;
+  }
+  const next = replaceRecord(state.losses, record);
+  commitRecords("losses", next, record, wasEditing ? "已保存修改。" : "已记下这笔损耗。");
+}
+
 function commitRecords(key, next, record, message) {
+  const customers = record.customer && !state.customers.includes(record.customer)
+    ? [...state.customers, record.customer]
+    : state.customers;
+  const suppliers = record.supplier && !state.suppliers.includes(record.supplier)
+    ? [...state.suppliers, record.supplier]
+    : state.suppliers;
   state = {
     ...state,
     [key]: next,
     specs: state.specs.includes(record.spec) ? state.specs : [...state.specs, record.spec],
+    customers,
+    suppliers,
   };
   const saved = saveState(state);
   view.editing = null;
@@ -240,7 +310,8 @@ function commitRecords(key, next, record, message) {
 }
 
 function removeRecord(kind, id) {
-  const list = kind === "purchase" ? state.purchases : state.sales;
+  if (kind !== "purchase" && kind !== "sale" && kind !== "loss") return;
+  const list = recordsFor(kind);
   const record = list.find((row) => row.id === id);
   if (!record) return;
   let note = "";
@@ -250,12 +321,15 @@ function removeRecord(kind, id) {
     const after = stockOf(next, state.sales, record.spec, record.unit);
     if (after < 0 && after < before) note = `删掉之后，「${record.spec}」会变成 ${formatQty(after)} ${record.unit}。`;
   }
-  const who = kind === "purchase" ? record.supplier : record.customer;
-  const noun = kind === "purchase" ? "进货" : "卖货";
-  const total = formatMoney(lineTotal(record.quantity, record.unitPrice));
-  const question = `删除 ${formatDate(record.date)} ${who} 的这笔${noun}（${record.spec} ${formatQty(record.quantity)}${record.unit}，${total}）？${note ? `\n${note}` : ""}`;
+  const noun = labelFor(kind);
+  const detail = kind === "loss"
+    ? `${record.spec} ${formatQty(record.quantity)}${record.unit}${record.note ? `，${record.note}` : ""}`
+    : `${record.spec} ${formatQty(record.quantity)}${record.unit}，${formatMoney(lineTotal(record.quantity, record.unitPrice))}`;
+  const who = kind === "purchase" ? record.supplier : kind === "sale" ? record.customer : "";
+  const head = who ? `${who} 的这笔${noun}` : `这笔${noun}`;
+  const question = `删除 ${formatDate(record.date)} ${head}（${detail}）？${note ? `\n${note}` : ""}`;
   if (!confirm(question)) return;
-  const key = kind === "purchase" ? "purchases" : "sales";
+  const key = listKey(kind);
   state = { ...state, [key]: state[key].filter((row) => row.id !== id) };
   if (view.editing?.id === id) view.editing = null;
   const saved = saveState(state);
@@ -264,10 +338,11 @@ function removeRecord(kind, id) {
 }
 
 function startEdit(type, id) {
-  const list = type === "purchase" ? state.purchases : state.sales;
+  if (type !== "purchase" && type !== "sale" && type !== "loss") return;
+  const list = recordsFor(type);
   if (!list.some((row) => row.id === id)) return;
-  view.tab = type === "sale" ? "sale" : "purchase";
-  view.editing = { type: view.tab, id };
+  view.tab = tabForEditing(type);
+  view.editing = { type, id };
   view.form = null;
   view.message = "";
   view.flashId = null;
@@ -276,8 +351,7 @@ function startEdit(type, id) {
 }
 
 function loadSample() {
-  const hasRecords = state.purchases.length + state.sales.length > 0;
-  if (hasRecords && !confirm("看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？")) return;
+  if (hasLedgerRecords() && !confirm("看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？")) return;
   state = sampleData();
   const saved = saveState(state);
   view.editing = null;
@@ -285,20 +359,20 @@ function loadSample() {
   view.range = { from: "", to: "" };
   view.flashId = null;
   setMessage(
-    saved ? "已填入示例账。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
+    saved ? "已填入示例账。里面有进货、卖货、一笔损耗，还有客户和供货人。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
     saved ? "good" : "bad",
     { keepForm: false },
   );
 }
 
 function clearAll() {
-  if (state.purchases.length + state.sales.length === 0) {
+  if (!hasLedgerRecords()) {
     setMessage("现在本来就是空的。", "info");
     return;
   }
-  if (!confirm("清空后，这个浏览器里的进货和卖货都会删掉，没法撤销。建议先点「导出备份」。确定清空吗？")) return;
+  if (!confirm("清空后，这个浏览器里的进货、卖货和损耗都会删掉，没法撤销。客户、供货人和常用规格会留下。建议先点「导出备份」。确定清空吗？")) return;
   const specs = state.specs.length ? state.specs : emptyState().specs;
-  state = { ...emptyState(), specs };
+  state = { ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers };
   const saved = saveState(state);
   view.editing = null;
   view.form = null;
@@ -309,11 +383,14 @@ function clearAll() {
 
 function exportBackup() {
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     purchases: state.purchases,
     sales: state.sales,
+    losses: state.losses,
     specs: state.specs,
+    customers: state.customers,
+    suppliers: state.suppliers,
   };
   const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -340,15 +417,14 @@ async function importBackup(file) {
     setMessage(result.error, "bad");
     return;
   }
-  const hasRecords = state.purchases.length + state.sales.length > 0;
-  if (hasRecords && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
+  if (hasLedgerRecords() && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
   state = result.data;
   const saved = saveState(state);
   view.editing = null;
   view.form = null;
   view.range = { from: "", to: "" };
   view.flashId = null;
-  const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货。`;
+  const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
   setMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
 }
 
@@ -376,10 +452,10 @@ function removeSpec(spec) {
   setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
 }
 
-function fillSpec(spec) {
-  const input = app.querySelector('#entry-form [name="spec"]');
+function fillField(name, value) {
+  const input = app.querySelector(`#entry-form [name="${name}"]`);
   if (!input) return;
-  input.value = spec;
+  input.value = value;
   updatePreview();
   input.focus();
 }
@@ -387,10 +463,12 @@ function fillSpec(spec) {
 function validate(kind, data) {
   if (!data.date) return "请选择日期。";
   if (!isIsoDate(data.date)) return "日期看不懂，请重新选一次。";
-  const who = kind === "purchase" ? data.supplier : data.customer;
-  const whoLabel = kind === "purchase" ? "供货人" : "客户";
-  if (!String(who ?? "").trim()) return `请填写${whoLabel}。`;
-  if (String(who).trim().length > 40) return `${whoLabel}名字太长了，40 个字以内就好。`;
+  if (kind !== "loss") {
+    const who = kind === "purchase" ? data.supplier : data.customer;
+    const whoLabel = kind === "purchase" ? "供货人" : "客户";
+    if (!String(who ?? "").trim()) return `请填写${whoLabel}。`;
+    if (String(who).trim().length > 40) return `${whoLabel}名字太长了，40 个字以内就好。`;
+  }
   const spec = String(data.spec ?? "").trim();
   if (!spec) return "请填写规格，比如「公蟹4两」。";
   if (spec.length > 30) return "规格写短一点，30 个字以内就好认。";
@@ -398,9 +476,10 @@ function validate(kind, data) {
   if (quantity === null || quantity <= 0) return "数量要填大于 0 的数字，比如 20 或 2.5。";
   if (quantity > 1000000) return "数量太大了，请核对一下。";
   if (data.unit !== "只" && data.unit !== "斤") return "单位请选「只」或「斤」。";
+  if (kind === "loss" && String(data.note ?? "").trim().length > 80) return "备注写短一点，80 个字以内就好。";
   const unitPrice = parseNumber(data.unitPrice);
-  if (unitPrice === null || unitPrice < 0) return "单价要填 0 或者更大的数字。";
-  if (unitPrice > 1000000) return "单价太大了，请核对一下。";
+  if (kind !== "loss" && (unitPrice === null || unitPrice < 0)) return "单价要填 0 或者更大的数字。";
+  if (kind !== "loss" && unitPrice > 1000000) return "单价太大了，请核对一下。";
   if (kind === "sale" && data.payment !== "paid") {
     const typed = String(data.amountReceived ?? "").trim();
     const received = typed === "" ? 0 : parseNumber(typed);
@@ -413,8 +492,6 @@ function validate(kind, data) {
 
 function buildRecord(kind, data) {
   const quantity = parseNumber(data.quantity);
-  const unitPrice = parseNumber(data.unitPrice);
-  const total = lineTotal(quantity, unitPrice);
   const editingId = view.editing?.type === kind ? view.editing.id : "";
   const record = {
     id: editingId || crypto.randomUUID(),
@@ -422,18 +499,23 @@ function buildRecord(kind, data) {
     spec: data.spec.trim(),
     quantity: Math.round(quantity * 1000) / 1000,
     unit: data.unit,
-    unitPrice: Math.round(unitPrice * 100) / 100,
   };
-  if (kind === "purchase") return { ...record, supplier: data.supplier.trim() };
+  if (kind === "loss") return { ...record, note: String(data.note ?? "").trim() };
+  const unitPrice = parseNumber(data.unitPrice);
+  const priced = { ...record, unitPrice: Math.round(unitPrice * 100) / 100 };
+  if (kind === "purchase") return { ...priced, supplier: data.supplier.trim() };
+  const total = lineTotal(quantity, unitPrice);
   const typed = String(data.amountReceived ?? "").trim();
   const received = data.payment === "paid" ? total : (typed === "" ? 0 : parseNumber(typed));
-  return { ...record, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
+  return { ...priced, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
 }
 
 function restoreForm() {
   const form = app.querySelector("#entry-form");
   if (!form) return;
-  const values = view.form || (view.editing?.type === view.tab ? valuesFromRecord(view.editing) : defaultValues());
+  const values = view.form || (view.editing && tabForEditing(view.editing.type) === view.tab
+    ? valuesFromRecord(view.editing)
+    : defaultValues());
   for (const [key, value] of Object.entries(values)) {
     const field = form.elements[key];
     if (!field) continue;
@@ -453,14 +535,15 @@ function defaultValues() {
     unitPrice: "",
     payment: "unpaid",
     amountReceived: "",
+    note: "",
   };
 }
 
 function valuesFromRecord(editing) {
-  const list = editing.type === "purchase" ? state.purchases : state.sales;
+  const list = recordsFor(editing.type);
   const record = list.find((row) => row.id === editing.id);
   if (!record) return defaultValues();
-  const total = lineTotal(record.quantity, record.unitPrice);
+  const total = editing.type === "loss" ? 0 : lineTotal(record.quantity, record.unitPrice);
   const paid = editing.type === "sale" && Number(record.amountReceived) >= total;
   return {
     date: record.date,
@@ -469,9 +552,10 @@ function valuesFromRecord(editing) {
     spec: record.spec,
     quantity: String(record.quantity),
     unit: record.unit,
-    unitPrice: String(record.unitPrice),
+    unitPrice: editing.type === "loss" ? "" : String(record.unitPrice),
     payment: paid ? "paid" : "unpaid",
     amountReceived: editing.type === "sale" ? String(record.amountReceived ?? 0) : "",
+    note: record.note || "",
   };
 }
 
@@ -483,35 +567,47 @@ function updatePreview() {
   const unitPrice = parseNumber(data.unitPrice);
   const total = quantity !== null && unitPrice !== null ? lineTotal(quantity, unitPrice) : 0;
   const totalEl = app.querySelector("#total-preview");
-  if (totalEl) totalEl.textContent = formatMoney(total);
+  if (view.tab === "inventory") {
+    const spec = String(data.spec ?? "").trim();
+    const cost = quantity !== null && (data.unit === "只" || data.unit === "斤")
+      ? allocatedCost(state.purchases, spec, data.unit, quantity)
+      : 0;
+    if (totalEl) totalEl.textContent = formatMoney(cost);
+  } else if (totalEl) {
+    totalEl.textContent = formatMoney(total);
+  }
   const amount = form.elements.amountReceived;
-  if (amount) {
+  if (amount && view.tab !== "inventory") {
     const paid = data.payment === "paid";
     amount.readOnly = paid;
     if (paid) amount.value = String(total);
   }
   const hint = app.querySelector("#stock-hint");
-  if (hint) paintStockHint(hint, data, quantity);
+  if (hint) paintStockHint(hint, data, quantity, view.tab === "inventory" ? "损耗" : "卖掉");
 }
 
-function paintStockHint(hint, data, quantity) {
+function paintStockHint(hint, data, quantity, verb) {
   const spec = String(data.spec ?? "").trim();
   if (!spec || quantity === null || (data.unit !== "只" && data.unit !== "斤")) {
     hint.className = "hint";
-    hint.textContent = "写好规格和数量后，这里会告诉你卖完还剩多少。";
+    hint.textContent = verb === "损耗"
+      ? "写好规格和数量后，这里会告诉你损耗之后还剩多少。"
+      : "写好规格和数量后，这里会告诉你卖完还剩多少。";
     return;
   }
-  const excludeId = view.editing?.type === "sale" ? view.editing.id : undefined;
-  const have = availableStock(state.purchases, state.sales, spec, data.unit, excludeId);
+  const excludeSaleId = view.editing?.type === "sale" ? view.editing.id : undefined;
+  const excludeLossId = view.editing?.type === "loss" ? view.editing.id : undefined;
+  const have = availableStock(state.purchases, state.sales, spec, data.unit, excludeSaleId, state.losses, excludeLossId);
   if (have === null || !Number.isFinite(quantity)) return;
   const remaining = roundQty(have - quantity);
   if (remaining < 0) {
     hint.className = "hint warn";
-    hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔卖掉 ${formatQty(quantity)} ${data.unit} 后，会变成 ${formatQty(remaining)} ${data.unit}。可以照记，但请核对是不是漏了进货。`;
+    const tail = verb === "损耗" ? "可以照记。" : "可以照记，但请核对是不是漏了进货。";
+    hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔${verb} ${formatQty(quantity)} ${data.unit} 后，会变成 ${formatQty(remaining)} ${data.unit}。${tail}`;
     return;
   }
   hint.className = "hint ok";
-  hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔卖掉之后还剩 ${formatQty(remaining)} ${data.unit}。`;
+  hint.textContent = `现在有 ${formatQty(have)} ${data.unit}。这笔${verb}之后还剩 ${formatQty(remaining)} ${data.unit}。`;
 }
 
 function rememberForm() {
@@ -542,7 +638,88 @@ function clearFormError() {
 }
 
 function stockOf(purchases, sales, spec, unit) {
-  return availableStock(purchases, sales, spec, unit) ?? 0;
+  return availableStock(purchases, sales, spec, unit, undefined, state.losses) ?? 0;
+}
+
+function hasLedgerRecords() {
+  return state.purchases.length + state.sales.length + state.losses.length > 0;
+}
+
+function recordsFor(kind) {
+  switch (kind) {
+    case "purchase":
+      return state.purchases;
+    case "sale":
+      return state.sales;
+    case "loss":
+      return state.losses;
+    default: {
+      const unknown = kind;
+      throw new Error(`未知记录: ${unknown}`);
+    }
+  }
+}
+
+function listKey(kind) {
+  switch (kind) {
+    case "purchase":
+      return "purchases";
+    case "sale":
+      return "sales";
+    case "loss":
+      return "losses";
+    default: {
+      const unknown = kind;
+      throw new Error(`未知记录: ${unknown}`);
+    }
+  }
+}
+
+function labelFor(kind) {
+  switch (kind) {
+    case "purchase":
+      return "进货";
+    case "sale":
+      return "卖货";
+    case "loss":
+      return "损耗";
+    default: {
+      const unknown = kind;
+      throw new Error(`未知记录: ${unknown}`);
+    }
+  }
+}
+
+function tabForEditing(type) {
+  switch (type) {
+    case "purchase":
+      return "purchase";
+    case "sale":
+      return "sale";
+    case "loss":
+      return "inventory";
+    default: {
+      const unknown = type;
+      throw new Error(`未知记录: ${unknown}`);
+    }
+  }
+}
+
+function kindForTab(tab) {
+  switch (tab) {
+    case "purchase":
+      return "purchase";
+    case "sale":
+      return "sale";
+    case "inventory":
+      return "loss";
+    case "accounts":
+      throw new Error("账目页没有记账表单");
+    default: {
+      const unknown = tab;
+      throw new Error(`未知分页: ${unknown}`);
+    }
+  }
 }
 
 function replaceRecord(list, record) {

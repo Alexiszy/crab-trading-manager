@@ -8,8 +8,10 @@ const compareChinese = new Intl.Collator("zh-CN").compare;
 const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
 
 const SAMPLE = {
-  version: 1,
+  version: 2,
   specs: ["公蟹3两", "公蟹4两", "公蟹5两", "母蟹3两", "母蟹4两"],
+  suppliers: ["阳澄湖老王", "洪泽湖阿强", "太湖蟹农小周"],
+  customers: ["张记酒店", "李老板", "城南饭店", "王阿姨", "夜宵摊老陈"],
   purchases: [
     { id: "p1", date: "2026-11-18", supplier: "阳澄湖老王", spec: "公蟹4两", quantity: 100, unit: "只", unitPrice: 42 },
     { id: "p2", date: "2026-11-18", supplier: "阳澄湖老王", spec: "母蟹3两", quantity: 80, unit: "只", unitPrice: 28 },
@@ -26,14 +28,20 @@ const SAMPLE = {
     { id: "s5", date: "2026-11-28", customer: "王阿姨", spec: "母蟹4两", quantity: 10, unit: "只", unitPrice: 58, amountReceived: 200 },
     { id: "s6", date: "2026-11-29", customer: "夜宵摊老陈", spec: "公蟹3两", quantity: 18, unit: "只", unitPrice: 55, amountReceived: 0 },
   ],
+  losses: [
+    { id: "l1", date: "2026-11-23", spec: "公蟹4两", quantity: 4, unit: "只", note: "运输途中死了" },
+  ],
 };
 
 export function emptyState() {
   return {
-    version: 1,
+    version: 2,
     purchases: [],
     sales: [],
+    losses: [],
     specs: ["公蟹3两", "公蟹4两", "公蟹5两", "母蟹3两", "母蟹4两"],
+    customers: [],
+    suppliers: [],
   };
 }
 
@@ -60,24 +68,26 @@ export function stockLevel(remaining) {
   return "ok";
 }
 
-export function computeInventory(purchases, sales) {
+export function computeInventory(purchases, sales, losses = []) {
   const map = new Map();
   const bump = (row, field) => {
     const spec = text(row.spec);
     const unit = row.unit;
     if (!spec || !UNITS.has(unit)) return;
-    const key = `${spec}\u0000${unit}`;
-    if (!map.has(key)) map.set(key, { spec, unit, purchased: 0, sold: 0 });
+    const key = poolKey(spec, unit);
+    if (!map.has(key)) map.set(key, { spec, unit, purchased: 0, sold: 0, lost: 0 });
     map.get(key)[field] += Number(row.quantity) || 0;
   };
   for (const row of purchases) bump(row, "purchased");
   for (const row of sales) bump(row, "sold");
+  for (const row of losses) bump(row, "lost");
   return [...map.values()]
     .map((row) => {
       const purchased = roundQty(row.purchased);
       const sold = roundQty(row.sold);
-      const remaining = roundQty(purchased - sold);
-      return { spec: row.spec, unit: row.unit, purchased, sold, remaining, level: stockLevel(remaining) };
+      const lost = roundQty(row.lost);
+      const remaining = roundQty(purchased - sold - lost);
+      return { spec: row.spec, unit: row.unit, purchased, sold, lost, remaining, level: stockLevel(remaining) };
     })
     .sort((a, b) => {
       const byLevel = LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level];
@@ -88,11 +98,12 @@ export function computeInventory(purchases, sales) {
     });
 }
 
-export function availableStock(purchases, sales, spec, unit, excludeSaleId) {
+export function availableStock(purchases, sales, spec, unit, excludeSaleId, losses = [], excludeLossId) {
   const name = text(spec);
   if (!name || !UNITS.has(unit)) return null;
   let purchased = 0;
   let sold = 0;
+  let lost = 0;
   for (const row of purchases) {
     if (row.unit === unit && text(row.spec) === name) {
       purchased += Number(row.quantity) || 0;
@@ -103,38 +114,69 @@ export function availableStock(purchases, sales, spec, unit, excludeSaleId) {
       sold += Number(row.quantity) || 0;
     }
   }
-  return roundQty(roundQty(purchased) - roundQty(sold));
+  for (const row of losses) {
+    if (row.id !== excludeLossId && row.unit === unit && text(row.spec) === name) {
+      lost += Number(row.quantity) || 0;
+    }
+  }
+  return roundQty(roundQty(purchased) - roundQty(sold) - roundQty(lost));
 }
 
-export function projectedRemaining(purchases, sales, draft, excludeSaleId) {
+export function projectedRemaining(purchases, sales, draft, excludeSaleId, losses = []) {
   const quantity = Number(draft.quantity);
   if (!text(draft.spec) || !UNITS.has(draft.unit) || !Number.isFinite(quantity)) return null;
-  const have = availableStock(purchases, sales, draft.spec, draft.unit, excludeSaleId);
+  const have = availableStock(purchases, sales, draft.spec, draft.unit, excludeSaleId, losses);
   if (have === null) return null;
   return roundQty(have - quantity);
 }
 
-export function computeAccounts(purchases, sales, range = {}) {
+export function allocatedCost(purchases, spec, unit, quantity) {
+  return allocatedCents(costPools(purchases), spec, unit, quantity) / 100;
+}
+
+export function computeAccounts(purchases, sales, range = {}, losses = []) {
   const from = text(range.from);
   const to = text(range.to);
   if (from && to && from > to) {
-    return { invalidRange: true, cost: 0, revenue: 0, profit: 0, received: 0, owed: 0, customers: [] };
+    return {
+      invalidRange: true,
+      revenue: 0,
+      cogs: 0,
+      loss: 0,
+      profit: 0,
+      purchaseSpending: 0,
+      received: 0,
+      owed: 0,
+      customers: [],
+      customerTotals: [],
+      supplierTotals: [],
+    };
   }
   const chosenPurchases = purchases.filter((row) => inRange(row.date, from, to));
   const chosenSales = sales.filter((row) => inRange(row.date, from, to));
-  const cost = sumMoney(chosenPurchases.map((row) => lineTotal(row.quantity, row.unitPrice)));
-  const revenue = sumMoney(chosenSales.map((row) => lineTotal(row.quantity, row.unitPrice)));
+  const chosenLosses = losses.filter((row) => inRange(row.date, from, to));
+  // Average cost uses every purchase of that spec and unit, including purchases
+  // outside the selected dates, so earlier stock still has a cost when it is sold.
+  const pools = costPools(purchases);
+  const revenueCents = sumCents(chosenSales.map((row) => lineTotal(row.quantity, row.unitPrice)));
+  const cogsCents = chosenSales.reduce((sum, row) => sum + allocatedCents(pools, row.spec, row.unit, row.quantity), 0);
+  const lossCents = chosenLosses.reduce((sum, row) => sum + allocatedCents(pools, row.spec, row.unit, row.quantity), 0);
+  const purchaseCents = sumCents(chosenPurchases.map((row) => lineTotal(row.quantity, row.unitPrice)));
   const received = sumMoney(chosenSales.map(receivedOf));
   const customers = owedByCustomer(chosenSales);
   const owed = sumMoney(customers.map((row) => row.owed));
   return {
     invalidRange: false,
-    cost,
-    revenue,
-    profit: Math.round((revenue - cost) * 100) / 100,
+    revenue: revenueCents / 100,
+    cogs: cogsCents / 100,
+    loss: lossCents / 100,
+    profit: (revenueCents - cogsCents - lossCents) / 100,
+    purchaseSpending: purchaseCents / 100,
     received,
     owed,
     customers,
+    customerTotals: totalsByCustomer(chosenSales),
+    supplierTotals: totalsBySupplier(chosenPurchases),
   };
 }
 
@@ -143,6 +185,9 @@ export function normalizeState(input) {
   if (!value) return { ok: false, error: "这个文件读不了。请选择从本页面导出的备份。" };
   if (!Array.isArray(value.purchases) || !Array.isArray(value.sales)) {
     return { ok: false, error: "文件里没有进货和卖货记录，没有导入。" };
+  }
+  if (value.losses !== undefined && !Array.isArray(value.losses)) {
+    return { ok: false, error: "损耗记录读不懂，没有导入。" };
   }
   const purchases = [];
   for (const row of value.purchases) {
@@ -156,20 +201,85 @@ export function normalizeState(input) {
     if (!sale) return { ok: false, error: "有一笔卖货读不懂，没有导入。" };
     sales.push(sale);
   }
+  const losses = [];
+  for (const row of value.losses ?? []) {
+    const loss = normalizeLoss(row);
+    if (!loss) return { ok: false, error: "有一笔损耗读不懂，没有导入。" };
+    losses.push(loss);
+  }
   const ids = new Set();
-  for (const row of purchases.concat(sales)) {
+  for (const row of purchases.concat(sales, losses)) {
     if (ids.has(row.id)) return { ok: false, error: "文件里有重复的记录，没有导入。" };
     ids.add(row.id);
   }
   return {
     ok: true,
     data: {
-      version: 1,
+      version: 2,
       purchases,
       sales,
-      specs: collectSpecs(value.specs, purchases, sales),
+      losses,
+      specs: collectSpecs(value.specs, purchases, sales, losses),
+      customers: mergeNames(value.customers, sales.map((row) => row.customer)),
+      suppliers: mergeNames(value.suppliers, purchases.map((row) => row.supplier)),
     },
   };
+}
+
+function costPools(purchases) {
+  const map = new Map();
+  for (const row of purchases) {
+    const spec = text(row.spec);
+    const unit = row.unit;
+    if (!spec || !UNITS.has(unit)) continue;
+    const key = poolKey(spec, unit);
+    if (!map.has(key)) map.set(key, { quantity: 0, costCents: 0 });
+    const pool = map.get(key);
+    pool.quantity = roundQty(pool.quantity + (Number(row.quantity) || 0));
+    pool.costCents += Math.round(lineTotal(row.quantity, row.unitPrice) * 100);
+  }
+  return map;
+}
+
+function allocatedCents(pools, spec, unit, quantity) {
+  const name = text(spec);
+  const qty = Number(quantity) || 0;
+  if (!name || !UNITS.has(unit) || qty === 0) return 0;
+  const pool = pools.get(poolKey(name, unit));
+  if (!pool || pool.quantity <= 0) return 0;
+  return Math.round((qty * pool.costCents) / pool.quantity);
+}
+
+function poolKey(spec, unit) {
+  return `${spec}\u0000${unit}`;
+}
+
+function totalsByCustomer(sales) {
+  const map = new Map();
+  for (const sale of sales) {
+    const customer = text(sale.customer);
+    if (!customer) continue;
+    if (!map.has(customer)) map.set(customer, { customer, bought: 0, paid: 0, owed: 0, saleCount: 0 });
+    const row = map.get(customer);
+    row.bought = sumMoney([row.bought, lineTotal(sale.quantity, sale.unitPrice)]);
+    row.paid = sumMoney([row.paid, receivedOf(sale)]);
+    row.owed = sumMoney([row.owed, amountOwed(sale)]);
+    row.saleCount += 1;
+  }
+  return [...map.values()].sort((a, b) => b.owed - a.owed || b.bought - a.bought || compareChinese(a.customer, b.customer));
+}
+
+function totalsBySupplier(purchases) {
+  const map = new Map();
+  for (const purchase of purchases) {
+    const supplier = text(purchase.supplier);
+    if (!supplier) continue;
+    if (!map.has(supplier)) map.set(supplier, { supplier, spent: 0, purchaseCount: 0 });
+    const row = map.get(supplier);
+    row.spent = sumMoney([row.spent, lineTotal(purchase.quantity, purchase.unitPrice)]);
+    row.purchaseCount += 1;
+  }
+  return [...map.values()].sort((a, b) => b.spent - a.spent || compareChinese(a.supplier, b.supplier));
 }
 
 function owedByCustomer(sales) {
@@ -198,9 +308,12 @@ function receivedOf(sale) {
   return Math.min(Math.round(received * 100) / 100, total);
 }
 
+function sumCents(values) {
+  return values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
+}
+
 function sumMoney(values) {
-  const cents = values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
-  return cents / 100;
+  return sumCents(values) / 100;
 }
 
 function inRange(date, from, to) {
@@ -268,7 +381,39 @@ function normalizeSale(row) {
   };
 }
 
-function collectSpecs(rawSpecs, purchases, sales) {
+function normalizeLoss(row) {
+  if (!row || typeof row !== "object") return null;
+  const date = text(row.date);
+  const spec = text(row.spec);
+  const quantity = Number(row.quantity);
+  if (!isDate(date) || !spec || !UNITS.has(row.unit)) return null;
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  const note = typeof row.note === "string" ? row.note.trim().slice(0, 80) : "";
+  return {
+    id: cleanId(row.id),
+    date,
+    spec,
+    quantity: roundQty(quantity),
+    unit: row.unit,
+    note,
+  };
+}
+
+function mergeNames(rawList, recordNames) {
+  const names = [];
+  const seen = new Set();
+  const push = (value) => {
+    const name = text(value);
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    names.push(name);
+  };
+  if (Array.isArray(rawList)) rawList.forEach(push);
+  recordNames.forEach(push);
+  return names;
+}
+
+function collectSpecs(rawSpecs, purchases, sales, losses) {
   const specs = new Set();
   const push = (value) => {
     const spec = text(value);
@@ -277,6 +422,7 @@ function collectSpecs(rawSpecs, purchases, sales) {
   if (Array.isArray(rawSpecs)) rawSpecs.forEach(push);
   purchases.forEach((row) => push(row.spec));
   sales.forEach((row) => push(row.spec));
+  losses.forEach((row) => push(row.spec));
   return [...specs];
 }
 

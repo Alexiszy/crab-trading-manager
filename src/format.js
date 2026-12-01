@@ -1,14 +1,17 @@
+const moneyFormatter = new Intl.NumberFormat("zh-CN", {
+  style: "currency",
+  currency: "CNY",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const quantityFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
+
 export function formatMoney(value) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number(value) || 0);
+  return moneyFormatter.format(Number(value) || 0);
 }
 
 export function formatQty(value) {
-  return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 }).format(Number(value) || 0);
+  return quantityFormatter.format(Number(value) || 0);
 }
 
 export function todayISO() {

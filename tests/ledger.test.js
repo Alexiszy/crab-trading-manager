@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  availableStock,
   computeAccounts,
   computeInventory,
   lineTotal,
@@ -64,6 +65,22 @@ test("a sale projects the stock that would remain, ignoring the sale being edite
     projectedRemaining(purchases, sales, { spec: "", unit: "只", quantity: 1 }),
     null,
   );
+});
+
+test("stock lookup rounds purchases and sales separately and matches only the requested spec and unit", () => {
+  const purchases = [
+    { spec: " 公蟹4两 ", unit: "只", quantity: 1.0006 },
+    { spec: "公蟹4两", unit: "斤", quantity: 10 },
+    { spec: "公蟹5两", unit: "只", quantity: 20 },
+  ];
+  const sales = [
+    { id: "s1", spec: "公蟹4两", unit: "只", quantity: 0.0004 },
+    { id: "s2", spec: "公蟹4两", unit: "只", quantity: 0.5 },
+  ];
+
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "只"), 0.501);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "只", "s2"), 1.001);
+  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤"), 10);
 });
 
 test("accounts sum all purchases as cost and all sales as revenue", () => {

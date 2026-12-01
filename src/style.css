@@ -83,7 +83,7 @@ h3 { font-size: 1.08rem; }
   background: rgba(243, 236, 223, 0.94);
 }
 
-.tab, .data-bar button, .file-btn, .secondary, .primary, .record-actions button, .spec-form button {
+.tab, .subtab, .data-bar button, .file-btn, .secondary, .primary, .record-actions button, .spec-form button {
   min-height: 52px;
   border-radius: 14px;
   border: 1px solid #e0d3c2;
@@ -92,10 +92,16 @@ h3 { font-size: 1.08rem; }
   font-weight: 700;
 }
 
-.tab[aria-selected="true"] {
+.tab[aria-selected="true"], .subtab[aria-pressed="true"] {
   background: var(--lacquer);
   border-color: var(--lacquer);
   color: var(--cream);
+}
+
+.subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
 }
 
 .data-bar {
@@ -132,7 +138,7 @@ h3 { font-size: 1.08rem; }
   font-size: 1.05rem;
 }
 
-.primary:hover, .tab[aria-selected="true"]:hover { background: var(--lacquer-deep); }
+.primary:hover, .tab[aria-selected="true"]:hover, .subtab[aria-pressed="true"]:hover { background: var(--lacquer-deep); }
 
 .secondary { background: white; }
 
@@ -156,6 +162,7 @@ h3 { font-size: 1.08rem; }
   border-radius: 20px;
   box-shadow: var(--shadow);
   padding: 16px;
+  scroll-margin-top: 88px;
 }
 
 .fields, .range-form, .spec-form { display: grid; gap: 12px; }
@@ -367,12 +374,14 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   margin: 10px 0 0;
 }
 
+.stock-nums .remain { grid-column: 1 / -1; }
+
 .stock-nums div { display: grid; gap: 2px; }
 .stock-nums dt { color: var(--ink-soft); font-size: 0.88rem; }
 .stock-nums dd { margin: 0; font-size: 1.25rem; font-weight: 800; font-variant-numeric: tabular-nums; }
-.stock-negative .stock-nums dd:last-child { color: var(--bad); }
+.stock-negative .stock-nums .remain dd { color: var(--bad); }
 
-.stats { grid-template-columns: repeat(3, 1fr); }
+.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 .stat { display: grid; gap: 6px; align-content: start; }
 .stat span { color: var(--ink-soft); font-weight: 700; }
@@ -381,8 +390,55 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 .stat-profit.is-positive strong { color: var(--ok); }
 .stat-profit.is-negative { background: var(--bad-bg); }
 .stat-profit.is-negative strong { color: var(--bad); }
+.stat-loss.is-loss { background: var(--low-bg); }
+.stat-loss.is-loss strong { color: var(--low); }
 
 .profit-note { margin-top: -4px; }
+
+.spending {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: white;
+  border: 1px solid var(--line);
+}
+
+.spending strong { font-variant-numeric: tabular-nums; }
+
+.contact-card {
+  display: grid;
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.contact-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.contact-head p { color: var(--ink-soft); }
+
+.contact-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.contact-nums-one { grid-template-columns: 1fr; }
+
+.contact-nums div { display: grid; gap: 2px; }
+.contact-nums dt { color: var(--ink-soft); font-size: 0.92rem; font-weight: 700; }
+.contact-nums dd {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.contact-nums .is-due { color: var(--bad); }
 
 .owed {
   padding: 12px 0;
@@ -394,11 +450,14 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 @media (min-width: 900px) {
   .workspace { grid-template-columns: 340px 1fr; align-items: start; }
   .specs-card { grid-column: 1 / -1; }
-  .form-card { position: sticky; top: 78px; }
+  .form-card { position: sticky; top: 78px; scroll-margin-top: 88px; }
+}
+
+@media (max-width: 980px) {
+  .stats { grid-template-columns: 1fr 1fr; }
 }
 
 @media (max-width: 800px) {
-  .stats { grid-template-columns: 1fr; }
   .record { grid-template-columns: 1fr auto; }
   .record-spec, .record-total, .record-pay, .record-actions { grid-column: 1 / -1; }
   .record-total, .record-pay { justify-self: start; text-align: left; }
@@ -416,4 +475,6 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   h1 { font-size: 1.45rem; }
   .spec-form, .range-form { grid-template-columns: 1fr; }
   .split { grid-template-columns: 1fr 96px; }
+  .stats, .contact-nums { grid-template-columns: 1fr; }
+  .stock-nums { grid-template-columns: 1fr 1fr 1fr; }
 }

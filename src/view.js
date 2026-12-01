@@ -23,7 +23,7 @@ export function renderApp(model) {
           ${crabMark()}
           <div>
             <h1>螃蟹交易管理</h1>
-            <p>进货、卖货、库存、谁还欠钱，都记在这一页。</p>
+            <p>进货、卖货、损耗、库存和谁还欠钱，都记在这一页。</p>
           </div>
         </div>
         <p class="local-note">账只保存在这个浏览器里，不会上传。换手机、换电脑，或者清除浏览器记录之前，先点「导出备份」。</p>
@@ -90,8 +90,9 @@ function tradePanel(model, kind) {
               <input name="date" type="date" required>
             </label>
             <label>${whoLabel}
-              <input name="${whoName}" type="text" maxlength="40" placeholder="${whoPlaceholder}" required>
+              <input name="${whoName}" type="text" list="${whoName}-list" maxlength="40" placeholder="${whoPlaceholder}" required>
             </label>
+            ${contactChoices(isPurchase ? model.suppliers : model.customers, whoName)}
             <label>规格
               <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
             </label>
@@ -123,6 +124,9 @@ function tradePanel(model, kind) {
         <datalist id="spec-list">
           ${model.specs.map((spec) => `<option value="${esc(spec)}"></option>`).join("")}
         </datalist>
+        <datalist id="${whoName}-list">
+          ${(isPurchase ? model.suppliers : model.customers).map((name) => `<option value="${esc(name)}"></option>`).join("")}
+        </datalist>
       </section>
       <section class="card list-card">
         <div class="list-head">
@@ -148,6 +152,22 @@ function paymentFields() {
         <input name="amountReceived" type="text" inputmode="decimal" placeholder="没收就填 0">
       </label>
     </fieldset>
+  `;
+}
+
+function contactChoices(names, field) {
+  const label = field === "supplier" ? "点一下填入供货人" : "点一下填入客户";
+  const attr = field === "supplier" ? "data-fill-supplier" : "data-fill-customer";
+  if (!names || names.length === 0) {
+    return `<p class="hint">名字直接打。记下来之后会进名单，下次可以点选。</p>`;
+  }
+  return `
+    <div class="choice-block">
+      <p class="choice-label">${label}</p>
+      <div class="chips">
+        ${names.map((name) => `<button type="button" class="chip-fill" ${attr}="${esc(name)}">${esc(name)}</button>`).join("")}
+      </div>
+    </div>
   `;
 }
 
@@ -228,6 +248,94 @@ function paymentBadge(sale) {
 }
 
 function inventoryPanel(model) {
+  const editing = model.editing?.type === "loss";
+  return `
+    <div class="workspace">
+      ${lossForm(model, editing)}
+      ${lossList(model, editing)}
+    </div>
+    ${stockSection(model)}
+  `;
+}
+
+function lossForm(model, editing) {
+  return `
+    <section class="card form-card">
+      <h2>${editing ? "修改这笔损耗" : "记一笔损耗"}</h2>
+      <form id="entry-form" autocomplete="off">
+        <div class="fields">
+          <label>日期
+            <input name="date" type="date" required>
+          </label>
+          <label>规格
+            <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
+          </label>
+          <div class="split">
+            <label>数量
+              <input name="quantity" type="text" inputmode="decimal" placeholder="例如：2" required>
+            </label>
+            <label>单位
+              <select name="unit">
+                <option value="只">只</option>
+                <option value="斤">斤</option>
+              </select>
+            </label>
+          </div>
+          <label>备注（可以不填）
+            <input name="note" type="text" maxlength="80" placeholder="例如：运输途中死了">
+          </label>
+        </div>
+        ${specChoices(model.specs, false)}
+        <p class="total-line">按平均进价 <strong id="total-preview">${formatMoney(0)}</strong></p>
+        <p class="hint">金额用这种规格、这个单位的全部进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。</p>
+        <p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你损耗之后还剩多少。</p>
+        <p id="form-error" class="form-error" hidden></p>
+        <div class="form-actions">
+          <button type="submit" class="primary">${editing ? "保存修改" : "记下这笔损耗"}</button>
+          ${editing ? `<button type="button" id="cancel-edit" class="secondary">取消</button>` : ""}
+        </div>
+      </form>
+      <datalist id="spec-list">
+        ${model.specs.map((spec) => `<option value="${esc(spec)}"></option>`).join("")}
+      </datalist>
+    </section>
+  `;
+}
+
+function lossList(model, editing) {
+  const losses = model.losses;
+  return `
+    <section class="card list-card">
+      <div class="list-head">
+        <h2>损耗记录</h2>
+        <p data-testid="loss-count">共 ${losses.length} 笔，金额按平均进价</p>
+      </div>
+      ${losses.length === 0
+        ? `<div class="empty"><p>还没有损耗。</p><p>蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。</p></div>`
+        : losses.map((loss) => lossCard(loss, model.flashId, editing && model.editing.id === loss.id)).join("")}
+    </section>
+  `;
+}
+
+function lossCard(loss, flashId, isEditing) {
+  const classes = ["record", isEditing ? "is-editing" : "", flashId === loss.id ? "is-fresh" : ""].filter(Boolean).join(" ");
+  return `
+    <article class="${classes}" data-id="${esc(loss.id)}" data-testid="loss-row" data-spec="${esc(loss.spec)}" data-quantity="${loss.quantity}">
+      <div>
+        <p class="record-date">${esc(formatDate(loss.date))}</p>
+        <h3>${esc(loss.spec)}</h3>
+      </div>
+      <p class="record-spec">${formatQty(loss.quantity)} ${esc(loss.unit)}${loss.note ? ` · ${esc(loss.note)}` : ""}</p>
+      <strong class="record-total" data-testid="loss-cost" data-value="${loss.cost}">${formatMoney(loss.cost)}</strong>
+      <div class="record-actions">
+        <button type="button" data-edit="loss" data-id="${esc(loss.id)}">修改</button>
+        <button type="button" class="quiet-danger" data-delete="loss" data-id="${esc(loss.id)}">删除</button>
+      </div>
+    </article>
+  `;
+}
+
+function stockSection(model) {
   const rows = model.inventory;
   if (rows.length === 0) {
     return `
@@ -235,7 +343,7 @@ function inventoryPanel(model) {
         <h2>当前库存</h2>
         <div class="empty">
           <p>还没有进出记录，库存是空的。</p>
-          <p>先去「进货」记一笔。卖出之后，这里会用进货减去卖货，算出每种规格还剩多少。</p>
+          <p>先去「进货」记一笔。卖出或损耗之后，这里会用进货减去卖货，再减去损耗。</p>
         </div>
       </section>
     `;
@@ -248,11 +356,11 @@ function inventoryPanel(model) {
   return `
     <section class="card">
       <h2>当前库存</h2>
-      <p class="hint">按「规格 + 单位」计算：进货数量减去卖货数量。同一种蟹，按只和按斤会分成两行。剩余不超过 ${LOW_STOCK_AT} 会标成偏低，卖超了会标成已超卖。</p>
+      <p class="hint">按「规格 + 单位」计算：进货减去卖货，再减去损耗。同一种蟹，按只和按斤会分成两行。剩余不超过 ${LOW_STOCK_AT} 会标成偏低，卖超了会标成已超卖。</p>
       <p class="summary" data-testid="inventory-summary">${summary}</p>
       <div class="stock-grid">
         ${rows.map((row) => `
-          <article class="stock stock-${row.level}" data-testid="stock-row" data-spec="${esc(row.spec)}" data-unit="${esc(row.unit)}" data-remaining="${row.remaining}">
+          <article class="stock stock-${row.level}" data-testid="stock-row" data-spec="${esc(row.spec)}" data-unit="${esc(row.unit)}" data-remaining="${row.remaining}" data-lost="${row.lost}">
             <div class="stock-top">
               <h3>${esc(row.spec)}</h3>
               <span class="badge">${LEVEL_TEXT[row.level]}</span>
@@ -261,7 +369,8 @@ function inventoryPanel(model) {
             <dl class="stock-nums">
               <div><dt>进货</dt><dd>${formatQty(row.purchased)}</dd></div>
               <div><dt>卖出</dt><dd>${formatQty(row.sold)}</dd></div>
-              <div><dt>剩余</dt><dd>${formatQty(row.remaining)}</dd></div>
+              <div><dt>损耗</dt><dd>${formatQty(row.lost)}</dd></div>
+              <div class="remain"><dt>剩余</dt><dd>${formatQty(row.remaining)}</dd></div>
             </dl>
           </article>
         `).join("")}
@@ -272,7 +381,6 @@ function inventoryPanel(model) {
 
 function accountsPanel(model) {
   const accounts = model.accounts;
-  const profitClass = accounts.profit < 0 ? "is-negative" : accounts.profit > 0 ? "is-positive" : "";
   return `
     <section class="card range-card">
       <h2>看哪一段时间</h2>
@@ -290,6 +398,40 @@ function accountsPanel(model) {
       <p class="summary">${rangeLabel(model.range)}</p>
       ${accounts.invalidRange ? `<p class="form-error">开始日期要比结束日期早，或者选同一天。</p>` : ""}
     </section>
+    <div class="subtabs" role="group" aria-label="账目内容">
+      ${accountButton(model, "profit", "利润")}
+      ${accountButton(model, "customers", "客户")}
+      ${accountButton(model, "suppliers", "供货人")}
+    </div>
+    ${accountsBody(model)}
+  `;
+}
+
+function accountButton(model, id, label) {
+  const pressed = model.accountsView === id;
+  return `<button type="button" class="subtab" data-accounts="${id}" aria-pressed="${pressed ? "true" : "false"}" data-testid="accounts-${id}">${label}</button>`;
+}
+
+function accountsBody(model) {
+  switch (model.accountsView) {
+    case "profit":
+      return profitSection(model);
+    case "customers":
+      return customersSection(model);
+    case "suppliers":
+      return suppliersSection(model);
+    default: {
+      const unknown = model.accountsView;
+      throw new Error(`未知账目: ${unknown}`);
+    }
+  }
+}
+
+function profitSection(model) {
+  const accounts = model.accounts;
+  const profitClass = accounts.profit < 0 ? "is-negative" : accounts.profit > 0 ? "is-positive" : "";
+  const lossClass = accounts.loss > 0 ? "is-loss" : "";
+  return `
     <section class="stats" aria-label="收支">
       <article class="card stat">
         <span>销售收入</span>
@@ -297,17 +439,23 @@ function accountsPanel(model) {
         <small>这段时间卖货的货款</small>
       </article>
       <article class="card stat">
-        <span>进货成本</span>
-        <strong data-testid="stat-cost" data-value="${accounts.cost}">${formatMoney(accounts.cost)}</strong>
-        <small>这段时间进货花的钱</small>
+        <span>卖出成本</span>
+        <strong data-testid="stat-cogs" data-value="${accounts.cogs}">${formatMoney(accounts.cogs)}</strong>
+        <small>卖掉的部分，按平均进价</small>
+      </article>
+      <article class="card stat stat-loss ${lossClass}">
+        <span>损耗</span>
+        <strong data-testid="stat-loss" data-value="${accounts.loss}">${formatMoney(accounts.loss)}</strong>
+        <small>死掉或丢失的，按平均进价</small>
       </article>
       <article class="card stat stat-profit ${profitClass}">
         <span>毛利</span>
         <strong data-testid="stat-profit" data-value="${accounts.profit}">${formatMoney(accounts.profit)}</strong>
-        <small>销售收入减去进货成本</small>
+        <small>销售收入减去卖出成本和损耗</small>
       </article>
     </section>
-    <p class="hint profit-note">毛利把这段时间全部进货都算进成本了，包括还在手里、没卖掉的蟹。货没卖完时，毛利会少一截，甚至是负数。不是算错了。</p>
+    <p class="hint profit-note" data-testid="profit-method">同一规格、同一单位（只和斤分开）用全部进货金额除以数量得到平均进价，毛利只扣掉卖掉的和损耗的成本，库存里的蟹不扣。</p>
+    <p class="spending" data-testid="stat-spending" data-value="${accounts.purchaseSpending}">这段时间进货一共花了 <strong>${formatMoney(accounts.purchaseSpending)}</strong>。还没卖掉的蟹留在库存里，不从毛利里扣。</p>
     <section class="card">
       <div class="list-head">
         <h2>还没结清的客户</h2>
@@ -324,6 +472,58 @@ function accountsPanel(model) {
               <strong>还欠 ${formatMoney(row.owed)}</strong>
             </article>
           `).join("")}</div>`}
+    </section>
+  `;
+}
+
+function customersSection(model) {
+  const rows = model.accounts.customerTotals;
+  return `
+    <section class="card">
+      <div class="list-head">
+        <h2>每位客户</h2>
+        <p>一共买了多少、付了多少、还欠多少</p>
+      </div>
+      ${rows.length === 0
+        ? `<div class="empty"><p>这段时间没有卖货。</p><p>记一笔卖货之后，这里会按客户分开算。</p></div>`
+        : rows.map((row) => `
+            <article class="contact-card" data-testid="customer-total" data-customer="${esc(row.customer)}" data-bought="${row.bought}" data-paid="${row.paid}" data-owed="${row.owed}">
+              <div class="contact-head">
+                <h3>${esc(row.customer)}</h3>
+                <p>${row.saleCount} 笔卖货</p>
+              </div>
+              <dl class="contact-nums">
+                <div><dt>一共买了</dt><dd>${formatMoney(row.bought)}</dd></div>
+                <div><dt>已经付了</dt><dd>${formatMoney(row.paid)}</dd></div>
+                <div><dt>还欠</dt><dd class="${row.owed > 0 ? "is-due" : ""}">${formatMoney(row.owed)}</dd></div>
+              </dl>
+            </article>
+          `).join("")}
+    </section>
+  `;
+}
+
+function suppliersSection(model) {
+  const rows = model.accounts.supplierTotals;
+  return `
+    <section class="card">
+      <div class="list-head">
+        <h2>每位供货人</h2>
+        <p>这段时间向他进了多少钱的货</p>
+      </div>
+      ${rows.length === 0
+        ? `<div class="empty"><p>这段时间没有进货。</p><p>记一笔进货之后，这里会按供货人分开算。</p></div>`
+        : rows.map((row) => `
+            <article class="contact-card" data-testid="supplier-total" data-supplier="${esc(row.supplier)}" data-spent="${row.spent}" data-count="${row.purchaseCount}">
+              <div class="contact-head">
+                <h3>${esc(row.supplier)}</h3>
+                <p>${row.purchaseCount} 笔进货</p>
+              </div>
+              <dl class="contact-nums contact-nums-one">
+                <div><dt>进货金额</dt><dd>${formatMoney(row.spent)}</dd></div>
+              </dl>
+            </article>
+          `).join("")}
     </section>
   `;
 }

@@ -433,3 +433,74 @@ function isDate(value) {
 function text(value) {
   return String(value ?? "").trim();
 }
+export function replaceRecord(list, record) {
+  const index = list.findIndex((row) => row.id === record.id);
+  if (index === -1) return [...list, record];
+  const next = list.slice();
+  next[index] = record;
+  return next;
+}
+
+
+export function filterRecords(records, { query, from, to } = {}) {
+  const keyword = text(query).toLowerCase();
+  if (from && to && from > to) return [];
+  return records.filter((row) =>
+    inRange(row.date, from, to) && (!keyword ||
+      [row.customer, row.supplier, row.spec, row.note].some((field) => text(field).toLowerCase().includes(keyword))),
+  );
+}
+
+export function customerStatement(sales, customer, range = {}) {
+  const matchingSales = customer
+    ? filterRecords(sales, range).filter((row) => row.customer === customer && row.unit === "斤")
+    : [];
+  const rows = matchingSales.sort((a, b) => a.date.localeCompare(b.date)).map((sale) => ({
+    id: sale.id,
+    date: sale.date,
+    spec: sale.spec,
+    quantity: sale.quantity,
+    amount: lineTotal(sale.quantity, sale.unitPrice),
+    paid: receivedOf(sale),
+    owed: amountOwed(sale),
+  }));
+  return {
+    rows,
+    totals: {
+      quantity: roundQty(rows.reduce((sum, row) => sum + row.quantity, 0)),
+      amount: sumMoney(rows.map((row) => row.amount)),
+      paid: sumMoney(rows.map((row) => row.paid)),
+      owed: sumMoney(rows.map((row) => row.owed)),
+    },
+  };
+}
+
+export function ledgerCsv(state, kind) {
+  const header = ["日期", "规格", "数量", "单位"];
+  const common = (row) => [row.date, row.spec, row.quantity, row.unit];
+  switch (kind) {
+    case "purchase":
+      return csv(["供货人", ...header, "单价（元）", "金额（元）"], state.purchases.map((row) =>
+        [row.supplier, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice)],
+      ));
+    case "sale":
+      return csv(["客户", ...header, "单价（元）", "金额（元）", "已收（元）", "还欠（元）"], state.sales.map((row) =>
+        [row.customer, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice), receivedOf(row), amountOwed(row)],
+      ));
+    case "loss":
+      return csv([...header, "备注"], state.losses.map((row) => [...common(row), row.note]));
+    default:
+      throw new Error(`未知记录: ${kind}`);
+  }
+}
+
+function csv(header, rows) {
+  return "\uFEFF" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+function csvCell(value) {
+  let cell = String(value ?? "");
+  // Keep user-entered text from being interpreted as a spreadsheet formula.
+  if (typeof value === "string" && /^(?:\s*[=+@-]|[\t\r\n])/.test(cell)) cell = "'" + cell;
+  return /[",\r\n]/.test(cell) ? '"' + cell.replace(/"/g, '""') + '"' : cell;
+}

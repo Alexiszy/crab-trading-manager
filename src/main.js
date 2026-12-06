@@ -4,9 +4,13 @@ import {
   availableStock,
   computeAccounts,
   computeInventory,
+  customerStatement,
+  filterRecords,
+  ledgerCsv,
   emptyState,
   lineTotal,
   normalizeState,
+  replaceRecord,
   roundQty,
   sampleData,
 } from "./ledger.js";
@@ -21,6 +25,8 @@ const view = {
   editing: null,
   form: null,
   range: { from: "", to: "" },
+  filters: {},
+  statementCustomer: "",
   message: "",
   messageTone: "info",
   flashId: null,
@@ -65,24 +71,32 @@ function buildModel() {
     ),
   };
 
+  if (model.tab !== "accounts") {
+    model.filter = view.filters[kindForTab(model.tab)] ?? {};
+  }
+
   switch (model.tab) {
     case "purchase":
-      model.purchases = state.purchases.filter((row) => row.unit === "斤").sort(byRecent);
+      model.purchases = filterRecords(state.purchases.filter((row) => row.unit === "斤"), model.filter).sort(byRecent);
       model.purchaseTotal = sumTotals(model.purchases);
       break;
     case "sale":
-      model.sales = state.sales.filter((row) => row.unit === "斤").sort(byRecent);
+      model.sales = filterRecords(state.sales.filter((row) => row.unit === "斤"), model.filter).sort(byRecent);
       model.saleTotal = sumTotals(model.sales);
       break;
     case "inventory":
       model.inventory = computeInventory(state.purchases, state.sales, state.losses);
-      model.losses = state.losses.filter((row) => row.unit === "斤").sort(byRecent).map((row) => ({
+      model.losses = filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent).map((row) => ({
         ...row,
         cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
       }));
       break;
     case "accounts":
       model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);
+      if (model.accountsView === "statement") {
+        model.statementCustomer = state.customers.includes(view.statementCustomer) ? view.statementCustomer : "";
+        model.statement = customerStatement(state.sales, model.statementCustomer, model.range);
+      }
       break;
     default: {
       const unknown = model.tab;
@@ -110,7 +124,7 @@ function onClick(event) {
   const accountsView = event.target.closest("[data-accounts]");
   if (accountsView) {
     const next = accountsView.dataset.accounts;
-    if (next !== "profit" && next !== "customers" && next !== "suppliers") return;
+    if (next !== "profit" && next !== "customers" && next !== "suppliers" && next !== "statement") return;
     if (next === view.accountsView) return;
     view.accountsView = next;
     view.message = "";
@@ -126,6 +140,16 @@ function onClick(event) {
     exportBackup();
     return;
   }
+  const csv = event.target.closest("[data-csv]");
+  if (csv) {
+    const kind = csv.dataset.csv;
+    download(ledgerCsv(state, kind), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
+    return;
+  }
+  if (event.target.closest("#clear-filter")) {
+    setListFilter({});
+    return;
+  }
   if (event.target.closest("#clear-all")) {
     clearAll();
     return;
@@ -137,6 +161,7 @@ function onClick(event) {
     return;
   }
   if (event.target.closest("#range-all")) {
+    if (view.accountsView === "statement") rememberStatementCustomer();
     view.range = { from: "", to: "" };
     setMessage("", "info");
     return;
@@ -173,12 +198,19 @@ function onClick(event) {
 function onSubmit(event) {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
+  if (form.id === "list-filter") {
+    event.preventDefault();
+    setListFilter(Object.fromEntries(new FormData(form)));
+    return;
+  }
   if (form.id === "range-form") {
     event.preventDefault();
     const data = new FormData(form);
+    if (view.accountsView === "statement") rememberStatementCustomer();
     view.range = { from: String(data.get("from") || ""), to: String(data.get("to") || "") };
     view.message = "";
     render();
+    if (event.submitter?.id === "print-statement" && app.querySelector(".statement")) window.print();
     return;
   }
   if (form.id === "spec-form") {
@@ -190,6 +222,16 @@ function onSubmit(event) {
     event.preventDefault();
     saveEntry(new FormData(form));
   }
+}
+
+function setListFilter(filter) {
+  view.filters[kindForTab(view.tab)] = filter;
+  view.flashId = null;
+  setMessage("", "info");
+}
+
+function rememberStatementCustomer() {
+  view.statementCustomer = app.querySelector("#statement-customer").value;
 }
 
 function onField(event) {
@@ -253,13 +295,17 @@ function saveEntry(formData) {
 function savePurchase(record) {
   const wasEditing = view.editing?.type === "purchase";
   const next = replaceRecord(state.purchases, record);
-  const before = stockOf(state.purchases, state.sales, record.spec, record.unit);
-  const after = stockOf(next, state.sales, record.spec, record.unit);
-  if (after < 0 && after < before) {
-    const ok = confirm(`这样记完，「${record.spec} / ${record.unit}」的库存会变成 ${formatQty(after)}。仍要保存吗？`);
-    if (!ok) return;
-  }
+  const previous = wasEditing ? state.purchases.find((row) => row.id === record.id) : null;
+  if (previous?.unit === "斤" && previous.spec !== record.spec && !confirmPurchaseStock(next, previous)) return;
+  if (!confirmPurchaseStock(next, record)) return;
   commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
+}
+
+function confirmPurchaseStock(next, { spec, unit }) {
+  const before = stockOf(state.purchases, state.sales, spec, unit);
+  const after = stockOf(next, state.sales, spec, unit);
+  return after >= 0 || after >= before ||
+    confirm(`这样记完，「${spec} / ${unit}」的库存会变成 ${formatQty(after)}。仍要保存吗？`);
 }
 
 export function saveSale(record) {
@@ -366,6 +412,8 @@ function loadSample() {
   view.editing = null;
   view.form = null;
   view.range = { from: "", to: "" };
+  view.filters = {};
+  view.statementCustomer = "";
   view.flashId = null;
   setMessage(
     saved ? "已填入示例账。里面有进货、卖货、一笔损耗，还有客户和供货人。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
@@ -386,6 +434,8 @@ function clearAll() {
   view.editing = null;
   view.form = null;
   view.range = { from: "", to: "" };
+  view.filters = {};
+  view.statementCustomer = "";
   view.flashId = null;
   setMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
 }
@@ -401,16 +451,20 @@ function exportBackup() {
     customers: state.customers,
     suppliers: state.suppliers,
   };
-  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" });
+  download(`${JSON.stringify(payload, null, 2)}\n`, "application/json", `螃蟹账本-${todayISO()}.json`);
+  setMessage("备份文件已开始下载。请把它收好，换电脑或清浏览器之前靠它找回。", "good");
+}
+
+function download(content, type, filename) {
+  const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `螃蟹账本-${todayISO()}.json`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
-  setMessage("备份文件已开始下载。请把它收好，换电脑或清浏览器之前靠它找回。", "good");
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 async function importBackup(file) {
@@ -432,6 +486,8 @@ async function importBackup(file) {
   view.editing = null;
   view.form = null;
   view.range = { from: "", to: "" };
+  view.filters = {};
+  view.statementCustomer = "";
   view.flashId = null;
   const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
   setMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
@@ -492,7 +548,7 @@ function validate(kind, data) {
     const typed = String(data.amountReceived ?? "").trim();
     const received = typed === "" ? 0 : parseNumber(typed);
     if (received === null || received < 0) return "已收金额要填 0 或者更大的数字。没收就填 0。";
-    const total = lineTotal(quantity, unitPrice);
+    const total = lineTotal(roundQty(quantity), roundMoney(unitPrice));
     if (received - total > 0.001) return "已收金额不能超过本笔合计。收齐了就点「已收款」。";
   }
   return "";
@@ -510,9 +566,9 @@ function buildRecord(kind, data) {
   };
   if (kind === "loss") return { ...record, note: String(data.note ?? "").trim() };
   const unitPrice = parseNumber(data.unitPrice);
-  const priced = { ...record, unitPrice: Math.round(unitPrice * 100) / 100 };
+  const priced = { ...record, unitPrice: roundMoney(unitPrice) };
   if (kind === "purchase") return { ...priced, supplier: data.supplier.trim() };
-  const total = lineTotal(quantity, unitPrice);
+  const total = lineTotal(priced.quantity, priced.unitPrice);
   const typed = String(data.amountReceived ?? "").trim();
   const received = data.payment === "paid" ? total : (typed === "" ? 0 : parseNumber(typed));
   return { ...priced, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
@@ -572,7 +628,7 @@ function updatePreview() {
   const data = Object.fromEntries(new FormData(form).entries());
   const quantity = parseNumber(data.quantity);
   const unitPrice = parseNumber(data.unitPrice);
-  const total = quantity !== null && unitPrice !== null ? lineTotal(quantity, unitPrice) : 0;
+  const total = quantity !== null && unitPrice !== null ? lineTotal(roundQty(quantity), roundMoney(unitPrice)) : 0;
   const totalEl = app.querySelector("#total-preview");
   if (view.tab === "inventory") {
     const spec = String(data.spec ?? "").trim();
@@ -729,14 +785,6 @@ function kindForTab(tab) {
   }
 }
 
-function replaceRecord(list, record) {
-  const index = list.findIndex((row) => row.id === record.id);
-  if (index === -1) return [...list, record];
-  const next = list.slice();
-  next[index] = record;
-  return next;
-}
-
 function sumTotals(records) {
   const cents = records.reduce((sum, record) => sum + Math.round(lineTotal(record.quantity, record.unitPrice) * 100), 0);
   return cents / 100;
@@ -745,6 +793,10 @@ function sumTotals(records) {
 function byRecent(a, b) {
   if (a.date !== b.date) return a.date < b.date ? 1 : -1;
   return a.id < b.id ? 1 : -1;
+}
+
+function roundMoney(value) {
+  return Math.round(value * 100) / 100;
 }
 
 function parseNumber(raw) {

@@ -100,7 +100,7 @@ h3 { font-size: 1.08rem; }
 
 .subtabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
   gap: 8px;
 }
 
@@ -477,4 +477,92 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   .split { grid-template-columns: 1fr 96px; }
   .stats, .contact-nums { grid-template-columns: 1fr; }
   .stock-nums { grid-template-columns: 1fr 1fr 1fr; }
+}
+
+.csv-menu {
+  flex: 1 1 150px;
+}
+
+.csv-menu summary {
+  cursor: pointer;
+  min-height: 52px;
+  padding: 10px 14px;
+  border: 1px solid #e0d3c2;
+  border-radius: 14px;
+  background: var(--card);
+  font-weight: 700;
+  text-align: center;
+}
+
+.list-filter {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.filter-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 8px;
+}
+
+.statement-customer {
+  grid-column: 1 / -1;
+}
+
+.statement-customer select {
+  width: 100%;
+  padding: 8px;
+  font: inherit;
+}
+
+.statement-table {
+  overflow-x: auto;
+}
+
+.statement table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.statement th,
+.statement td {
+  padding: 6px;
+  border-bottom: 1px solid currentColor;
+  text-align: left;
+}
+
+@media print {
+  body:has(.statement) {
+    background: white;
+    color: black;
+  }
+
+  .page:has(.statement) > :not(main),
+  #panel:has(.statement) > :not(.statement),
+  #print-statement {
+    display: none;
+  }
+
+  .page:has(.statement),
+  .statement {
+    display: block;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .statement-table {
+    overflow: visible;
+  }
+
+  .statement tfoot {
+    display: table-row-group;
+  }
+
+  .statement tr {
+    break-inside: avoid;
+  }
 }

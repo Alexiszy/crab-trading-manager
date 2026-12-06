@@ -4,7 +4,6 @@ import { quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
   allocatedCost,
-  availableStock,
   computeAccounts,
   computeInventory,
   customerStatement,
@@ -13,9 +12,9 @@ import {
   ledgerCsv,
   lineTotal,
   normalizeState,
-  projectedRemaining,
   replaceRecord,
   sampleData,
+  stockChange,
 } from "../src/ledger.js";
 
 const sample = () => sampleData();
@@ -69,33 +68,31 @@ test("inventory is purchased minus sold minus losses, using 斤", () => {
   assert.equal(rows[1].level, "low");
 });
 
-test("a sale projects the stock after losses, ignoring the sale being edited", () => {
-  const { purchases, sales, losses } = sample();
-  const fresh = projectedRemaining(purchases, sales, {
-    spec: "公蟹4两",
-    unit: "斤",
-    quantity: 60,
-  }, undefined, losses);
-  assert.equal(fresh, -10);
+const ledger = (purchases, sales, losses = []) => ({ purchases, sales, losses });
+const withSale = (book, draft, editingId) => {
+  const sales = book.sales.filter((row) => row.id !== editingId);
+  return [{ ...book, sales }, { ...book, sales: [...sales, draft] }];
+};
 
-  const editingHotelSale = projectedRemaining(
-    purchases,
-    sales,
-    { spec: "公蟹4两", unit: "斤", quantity: 40 },
-    "s1",
-    losses,
-  );
+test("a sale draft compares stock after losses, ignoring the sale being edited", () => {
+  const book = sample();
+  const fresh = stockChange(...withSale(book, { spec: "公蟹4两", unit: "斤", quantity: 60 }), "公蟹4两");
+  assert.deepEqual(fresh, { before: 50, after: -10, warn: true });
+
+  const editingHotelSale = stockChange(...withSale(book, { spec: "公蟹4两", unit: "斤", quantity: 40 }, "s1"), "公蟹4两");
   // Without s1 (36), stock is 54 + 36 - 4 = 86, then this draft sells 40.
-  assert.equal(editingHotelSale, 46);
+  assert.deepEqual(editingHotelSale, { before: 86, after: 46, warn: false });
 
-  assert.equal(
-    projectedRemaining(purchases, sales, { spec: "母蟹2两", unit: "斤", quantity: 1 }, undefined, losses),
-    -1,
-  );
-  assert.equal(
-    projectedRemaining(purchases, sales, { spec: "", unit: "斤", quantity: 1 }, undefined, losses),
-    null,
-  );
+  assert.equal(stockChange(...withSale(book, { spec: "母蟹2两", unit: "斤", quantity: 1 }), "母蟹2两").after, -1);
+  assert.equal(stockChange(book, book, ""), null);
+});
+
+test("a text quantity counts the same as a number when comparing stock", () => {
+  const book = sample();
+  const asText = stockChange(...withSale(book, { spec: "母蟹4两", unit: "斤", quantity: "10" }), "母蟹4两");
+  const asNumber = stockChange(...withSale(book, { spec: "母蟹4两", unit: "斤", quantity: 10 }), "母蟹4两");
+  assert.deepEqual(asText, asNumber);
+  assert.deepEqual(asText, { before: 2, after: -8, warn: true });
 });
 
 test("stock lookup rounds purchases and sales separately and matches only the requested spec in 斤", () => {
@@ -108,10 +105,8 @@ test("stock lookup rounds purchases and sales separately and matches only the re
     { id: "s1", spec: "公蟹4两", unit: "斤", quantity: 0.0004 },
     { id: "s2", spec: "公蟹4两", unit: "斤", quantity: 0.5 },
   ];
-
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤"), 0.501);
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "斤", "s2"), 1.001);
-  assert.equal(availableStock(purchases, sales, "公蟹4两", "只"), null);
+  const book = ledger(purchases, sales);
+  assert.deepEqual(stockChange(...withSale(book, sales[1], "s2"), "公蟹4两"), { before: 1.001, after: 0.501, warn: false });
 });
 
 test("profit is revenue minus average cost of goods sold and losses, while purchase spending stays separate", () => {
@@ -321,8 +316,10 @@ test("losses reduce stock and their average cost reduces profit", () => {
   assert.equal(inventory[0].lost, 2);
   assert.equal(inventory[0].remaining, 5);
 
-  assert.equal(availableStock(purchases, sales, "母蟹3两", "斤", undefined, losses), 5);
-  assert.equal(availableStock(purchases, sales, "母蟹3两", "斤", undefined, losses, "l"), 7);
+  assert.deepEqual(
+    stockChange(ledger(purchases, sales), ledger(purchases, sales, losses), "母蟹3两"),
+    { before: 7, after: 5, warn: false },
+  );
   assert.equal(allocatedCost(purchases, "母蟹3两", "斤", 2), 56);
 
   const accounts = computeAccounts(purchases, sales, {}, losses);
@@ -388,12 +385,14 @@ test("a loss with no matching purchase costs nothing and still reduces stock", (
   assert.equal(allocatedCost([], "公蟹4两", "斤", 1), 0);
 });
 
-test("editing a sale projects remaining stock after losses, ignoring the sale being edited", () => {
+test("editing a sale compares stock after losses, ignoring the sale being edited", () => {
   const purchases = [{ spec: "公蟹4两", unit: "斤", quantity: 10 }];
   const sales = [{ id: "s1", spec: "公蟹4两", unit: "斤", quantity: 4 }];
   const losses = [{ id: "l1", spec: "公蟹4两", unit: "斤", quantity: 1 }];
-  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "斤", quantity: 6 }, undefined, losses), -1);
-  assert.equal(projectedRemaining(purchases, sales, { spec: "公蟹4两", unit: "斤", quantity: 6 }, "s1", losses), 3);
+  const book = ledger(purchases, sales, losses);
+  const draft = { id: "s1", spec: "公蟹4两", unit: "斤", quantity: 6 };
+  assert.equal(stockChange(...withSale(book, draft), "公蟹4两").after, -1);
+  assert.equal(stockChange(...withSale(book, draft, "s1"), "公蟹4两").after, 3);
 });
 
 test("old backups without losses or contact lists still import, and record names seed the lists", () => {

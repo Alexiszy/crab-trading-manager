@@ -95,36 +95,13 @@ export function computeInventory(purchases, sales, losses = []) {
     });
 }
 
-export function availableStock(purchases, sales, spec, unit, excludeSaleId, losses = [], excludeLossId) {
+/** Stock of `spec` in 斤 before and after a change. `warn` means the change leaves it below zero and lower than before. */
+export function stockChange(before, after, spec) {
   const name = text(spec);
-  if (!name || unit !== "斤") return null;
-  let purchased = 0;
-  let sold = 0;
-  let lost = 0;
-  for (const row of purchases) {
-    if (row.unit === unit && text(row.spec) === name) {
-      purchased += Number(row.quantity) || 0;
-    }
-  }
-  for (const row of sales) {
-    if (row.id !== excludeSaleId && row.unit === unit && text(row.spec) === name) {
-      sold += Number(row.quantity) || 0;
-    }
-  }
-  for (const row of losses) {
-    if (row.id !== excludeLossId && row.unit === unit && text(row.spec) === name) {
-      lost += Number(row.quantity) || 0;
-    }
-  }
-  return roundQty(roundQty(purchased) - roundQty(sold) - roundQty(lost));
-}
-
-export function projectedRemaining(purchases, sales, draft, excludeSaleId, losses = []) {
-  const quantity = Number(draft.quantity);
-  if (!text(draft.spec) || draft.unit !== "斤" || !Number.isFinite(quantity)) return null;
-  const have = availableStock(purchases, sales, draft.spec, draft.unit, excludeSaleId, losses);
-  if (have === null) return null;
-  return roundQty(have - quantity);
+  if (!name) return null;
+  const was = stockOf(before, name);
+  const now = stockOf(after, name);
+  return { before: was, after: now, warn: now < 0 && now < was };
 }
 
 export function allocatedCost(purchases, spec, unit, quantity) {
@@ -221,6 +198,14 @@ export function normalizeState(input) {
       suppliers: mergeNames(value.suppliers, purchases.map((row) => row.supplier)),
     },
   };
+}
+
+function stockOf({ purchases, sales, losses = [] }, name) {
+  const total = (rows) => roundQty(rows.reduce(
+    (sum, row) => (row.unit === "斤" && text(row.spec) === name ? sum + (Number(row.quantity) || 0) : sum),
+    0,
+  ));
+  return roundQty(total(purchases) - total(sales) - total(losses));
 }
 
 function costPools(purchases) {

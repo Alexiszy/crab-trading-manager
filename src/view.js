@@ -39,6 +39,14 @@ export function renderApp(model) {
         <label class="file-btn">导入备份
           <input id="import-file" type="file" accept="application/json,.json">
         </label>
+        <details class="csv-menu">
+          <summary>导出 CSV</summary>
+          <div class="form-actions">
+            <button type="button" data-csv="purchase">进货 CSV</button>
+            <button type="button" data-csv="sale">卖货 CSV</button>
+            <button type="button" data-csv="loss">损耗 CSV</button>
+          </div>
+        </details>
         <button type="button" id="clear-all" class="quiet-danger">清空全部</button>
       </div>
       ${model.message ? `<p id="status" class="status status-${esc(model.messageTone)}" role="status">${esc(model.message)}</p>` : ""}
@@ -147,9 +155,10 @@ function tradePanel(model, kind) {
       <section class="card list-card">
         <div class="list-head">
           <h2>${listTitle}</h2>
-          <p data-testid="${totalTestId}" data-value="${total}">共 ${records.length} 笔，合计 ${formatMoney(total)}</p>
+          <p data-testid="${totalTestId}" data-value="${total}">${hasFilter(model.filter) ? "找到" : "共"} ${records.length} 笔，合计 ${formatMoney(total)}</p>
         </div>
-        ${records.length === 0 ? emptyList(isPurchase) : records.map((record) => recordCard(record, kind, model.flashId, editing && model.editing.id === record.id)).join("")}
+        ${listFilter(model.filter)}
+        ${records.length === 0 ? (hasFilter(model.filter) ? noMatches() : emptyList(isPurchase)) : records.map((record) => recordCard(record, kind, model.flashId, editing && model.editing.id === record.id)).join("")}
       </section>
       ${isPurchase ? specManager(model.specs) : ""}
     </div>
@@ -225,6 +234,33 @@ function specManager(specs) {
         <button type="submit" class="secondary">添加规格</button>
       </form>
     </section>
+  `;
+}
+
+function hasFilter({ query, from, to } = {}) {
+  return Boolean(query?.trim() || from || to);
+}
+
+function noMatches() {
+  return '<div class="empty"><p>没有找到记录。</p></div>';
+}
+
+function listFilter({ query = "", from = "", to = "" } = {}) {
+  return `
+    <form id="list-filter" class="list-filter">
+      <label>搜索
+        <input type="search" name="query" value="${esc(query)}" placeholder="名字、规格或备注">
+      </label>
+      <div class="filter-dates">
+        <label>开始日期<input type="date" name="from" value="${esc(from)}"></label>
+        <label>结束日期<input type="date" name="to" value="${esc(to)}"></label>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="secondary">筛选</button>
+        <button type="button" id="clear-filter" class="secondary">清除</button>
+      </div>
+      ${from && to && from > to ? '<p class="form-error" role="alert">开始日期不能晚于结束日期。</p>' : ""}
+    </form>
   `;
 }
 
@@ -316,10 +352,11 @@ function lossList(model, editing) {
     <section class="card list-card">
       <div class="list-head">
         <h2>损耗记录</h2>
-        <p data-testid="loss-count">共 ${losses.length} 笔，金额按平均进价</p>
+        <p data-testid="loss-count">${hasFilter(model.filter) ? "找到" : "共"} ${losses.length} 笔，金额按平均进价</p>
       </div>
+      ${listFilter(model.filter)}
       ${losses.length === 0
-        ? `<div class="empty"><p>还没有损耗。</p><p>蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。</p></div>`
+        ? (hasFilter(model.filter) ? noMatches() : `<div class="empty"><p>还没有损耗。</p><p>蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。</p></div>`)
         : losses.map((loss) => lossCard(loss, model.flashId, editing && model.editing.id === loss.id)).join("")}
     </section>
   `;
@@ -388,17 +425,26 @@ function stockSection(model) {
 
 function accountsPanel(model) {
   const accounts = model.accounts;
+  const statement = model.accountsView === "statement";
   return `
     <section class="card range-card">
       <h2>看哪一段时间</h2>
       <form id="range-form" class="range-form">
+        ${statement ? `
+          <label class="statement-customer">客户
+            <select id="statement-customer" name="customer" required>
+              <option value="">请选择客户</option>
+              ${model.customers.map((name) => `<option value="${esc(name)}"${name === model.statementCustomer ? " selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+          </label>
+        ` : ""}
         <label>从
           <input name="from" type="date" value="${esc(model.range.from)}">
         </label>
         <label>到
           <input name="to" type="date" value="${esc(model.range.to)}">
         </label>
-        <button type="submit" class="primary">按这段看</button>
+        <button type="submit" class="primary">${statement ? "查看对账单" : "按这段看"}</button>
         <button type="button" id="range-all" class="secondary">看全部</button>
       </form>
       <p class="hint">可以只填开始，或只填结束。两个都空着就是全部。开始和结束这两天都算在内。</p>
@@ -409,6 +455,7 @@ function accountsPanel(model) {
       ${accountButton(model, "profit", "利润")}
       ${accountButton(model, "customers", "客户")}
       ${accountButton(model, "suppliers", "供货人")}
+      ${accountButton(model, "statement", "对账单")}
     </div>
     ${accountsBody(model)}
   `;
@@ -427,11 +474,47 @@ function accountsBody(model) {
       return customersSection(model);
     case "suppliers":
       return suppliersSection(model);
+    case "statement":
+      return statementSection(model);
     default: {
       const unknown = model.accountsView;
       throw new Error(`未知账目: ${unknown}`);
     }
   }
+}
+
+function statementSection(model) {
+  if (!model.statementCustomer || model.accounts.invalidRange) return "";
+  const { rows, totals } = model.statement;
+  const numbers = (row) => `
+    <td>${formatQty(row.quantity)}</td>
+    <td>${formatMoney(row.amount)}</td>
+    <td>${formatMoney(row.paid)}</td>
+    <td>${formatMoney(row.owed)}</td>
+  `;
+  return `
+    <section class="card statement">
+      <div class="list-head">
+        <h2>对账单 · ${esc(model.statementCustomer)}</h2>
+        <button type="submit" form="range-form" id="print-statement" class="secondary">打印对账单</button>
+      </div>
+      <p>${rangeLabel(model.range)}</p>
+      <div class="statement-table">
+        <table aria-label="卖货明细">
+          <thead><tr>
+            <th scope="col">日期</th><th scope="col">规格</th><th scope="col">斤数</th>
+            <th scope="col">金额</th><th scope="col">已收</th><th scope="col">还欠</th>
+          </tr></thead>
+          <tbody>
+            ${rows.length ? rows.map((row) => `
+              <tr><td>${formatDate(row.date)}</td><td>${esc(row.spec)}</td>${numbers(row)}</tr>
+            `).join("") : '<tr><td colspan="6">这段时间没有卖货。</td></tr>'}
+          </tbody>
+          <tfoot><tr><th scope="row" colspan="2">合计</th>${numbers(totals)}</tr></tfoot>
+        </table>
+      </div>
+    </section>
+  `;
 }
 
 function profitSection(model) {

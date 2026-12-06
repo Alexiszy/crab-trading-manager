@@ -5,9 +5,14 @@ import {
   availableStock,
   computeAccounts,
   computeInventory,
+  customerStatement,
+  emptyState,
+  filterRecords,
+  ledgerCsv,
   lineTotal,
   normalizeState,
   projectedRemaining,
+  replaceRecord,
   sampleData,
 } from "../src/ledger.js";
 
@@ -607,4 +612,84 @@ test("pending 只 records can be deleted individually after confirmation", async
   assert.equal(confirm.mock.callCount(), 4);
   assert.equal(form.elements.note.value, "");
   assert.doesNotMatch(app.innerHTML, /待补录斤数/);
+});
+
+test("edits replace purchases, sales and losses in place and recompute stock and accounts", () => {
+  const data = sample();
+  const purchases = replaceRecord(data.purchases, { ...data.purchases[0], quantity: 110 });
+  const sales = replaceRecord(data.sales, { ...data.sales[0], quantity: 40 });
+  const losses = replaceRecord(data.losses, { ...data.losses[0], quantity: 6 });
+
+  for (const [before, after] of [[data.purchases, purchases], [data.sales, sales], [data.losses, losses]]) {
+    assert.deepEqual(after.map((row) => row.id), before.map((row) => row.id));
+    assert.notEqual(after[0], before[0]);
+    assert.deepEqual(after.slice(1), before.slice(1));
+  }
+  assert.deepEqual([data.purchases[0].quantity, data.sales[0].quantity, data.losses[0].quantity], [100, 36, 4]);
+
+  const stock = computeInventory(purchases, sales, losses).find((row) => row.spec === "公蟹4两");
+  assert.equal(stock.remaining, 54);
+  const before = computeAccounts(data.purchases, data.sales, {}, data.losses);
+  const after = computeAccounts(purchases, sales, {}, losses);
+  assert.equal(after.purchaseSpending - before.purchaseSpending, 420);
+  assert.equal(after.revenue - before.revenue, 272);
+  assert.equal(after.owed - before.owed, 272);
+  assert.equal(after.loss, 255.2);
+});
+
+test("list filtering combines name, spec or note search with inclusive date bounds", () => {
+  const { purchases, sales, losses } = sample();
+  const rows = [...purchases, ...sales, ...losses, { ...sales[0], customer: "Alexis", id: "english" }];
+  const ids = (filter) => filterRecords(rows, filter).map((row) => row.id);
+  assert.deepEqual(ids({ query: " 老王 ", from: "2026-11-18", to: "2026-11-18" }), ["p1", "p2"]);
+  assert.deepEqual(ids({ query: "张记", from: "2026-11-27" }), ["s4"]);
+  assert.deepEqual(ids({ query: "运输", to: "2026-11-23" }), ["l1"]);
+  assert.deepEqual(ids({ query: "运输", from: "2026-11-24" }), []);
+  assert.deepEqual(ids({ query: "公蟹4两", from: "2026-11-23", to: "2026-11-25" }), ["p4", "l1"]);
+  assert.deepEqual(ids({ query: " ALEX " }), ["english"]);
+  assert.deepEqual(ids({ from: "2026-11-25", to: "2026-11-23" }), []);
+  assert.deepEqual(filterRecords(rows, {}), rows);
+});
+
+test("all CSV files start with a UTF-8 BOM and include ledger rows with CSV escaping", () => {
+  const data = sample();
+  data.purchases[0] = { ...data.purchases[0], supplier: '老王,"鲜蟹"', unit: "只" };
+  data.losses[0].note = '运输\n破了"箱"';
+  data.losses.push({ ...data.losses[0], note: "=1+1" });
+  const purchase = ledgerCsv(data, "purchase");
+  const sale = ledgerCsv(data, "sale");
+  const loss = ledgerCsv(data, "loss");
+
+  for (const content of [purchase, sale, loss]) {
+    assert.deepEqual([...Buffer.from(content, "utf8").subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert.ok(content.endsWith("\r\n"));
+  }
+  assert.match(purchase, /"老王,""鲜蟹""",2026-11-18,公蟹4两,100,只,42,4200\r\n/);
+  assert.match(sale, /城南饭店,2026-11-24,公蟹5两,10,斤,240,2400,1000,1400\r\n/);
+  assert.match(loss, /2026-11-23,公蟹4两,4,斤,"运输\n破了""箱"""\r\n/);
+  assert.match(loss, /,'=1\+1\r\n/);
+  assert.equal(ledgerCsv(emptyState(), "loss"), "\uFEFF日期,规格,数量,单位,备注\r\n");
+});
+
+test("a statement lists only the chosen customer's weighed sales and sums rounded line amounts", () => {
+  const sale = { customer: "张记酒店", spec: "公蟹4两", quantity: 0.125, unit: "斤", unitPrice: 10.19 };
+  const start = { ...sale, id: "start", date: "2026-11-18", amountReceived: 0.4 };
+  const end = { ...sale, id: "end", date: "2026-11-25", amountReceived: 2 };
+  const sales = [
+    end, start,
+    { ...start, id: "other", customer: "张记酒店二店" },
+    { ...start, id: "legacy", unit: "只" },
+    { ...end, id: "later", date: "2026-11-26" },
+  ];
+  const range = { from: start.date, to: end.date };
+  const statement = customerStatement(sales, sale.customer, range);
+
+  assert.deepEqual(statement.rows, [
+    { id: "start", date: start.date, spec: sale.spec, quantity: 0.125, amount: 1.27, paid: 0.4, owed: 0.87 },
+    { id: "end", date: end.date, spec: sale.spec, quantity: 0.125, amount: 1.27, paid: 1.27, owed: 0 },
+  ]);
+  assert.deepEqual(statement.totals, { quantity: 0.25, amount: 2.54, paid: 1.67, owed: 0.87 });
+  assert.deepEqual(customerStatement(sales, "", range).rows, []);
+  assert.deepEqual(customerStatement(sales, sale.customer, { from: end.date, to: start.date }).totals,
+    { quantity: 0, amount: 0, paid: 0, owed: 0 });
 });

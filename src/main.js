@@ -182,6 +182,8 @@ function onClick(event) {
     } else {
       form.elements.from.value = range.from;
       form.elements.to.value = range.to;
+      syncDateDisplay(form.elements.from);
+      syncDateDisplay(form.elements.to);
       updateListFilter(form);
     }
     return;
@@ -253,6 +255,11 @@ function rememberStatementCustomer() {
   view.statementCustomer = app.querySelector("#statement-customer").value;
 }
 
+function syncDateDisplay(input) {
+  const display = input.parentElement?.querySelector("[data-date-display]");
+  if (display) display.textContent = formatDate(input.value) || "选日期";
+}
+
 function onField(event) {
   if (event.target.id === "import-file") {
     const file = event.target.files?.[0];
@@ -260,6 +267,7 @@ function onField(event) {
     if (file) importBackup(file);
     return;
   }
+  if (event.target.type === "date") syncDateDisplay(event.target);
   const filter = event.target.closest?.("[data-list-filter]");
   if (filter) {
     if (!event.isComposing && (event.type === "input" || event.target.type === "date")) updateListFilter(filter);
@@ -614,6 +622,7 @@ function restoreForm() {
     const field = form.elements[key];
     if (!field) continue;
     field.value = value ?? "";
+    if (field.type === "date") syncDateDisplay(field);
   }
   updatePreview();
 }

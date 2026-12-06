@@ -72,6 +72,8 @@ h3 { font-size: 1.08rem; }
   border: 1px solid #efd7b0;
 }
 
+.data-link { color: var(--lacquer); white-space: nowrap; }
+
 .tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -97,9 +99,11 @@ h3 { font-size: 1.08rem; }
 
 .subtabs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
 }
+
+.subtab { padding-inline: 2px; font-size: 0.95rem; white-space: nowrap; }
 
 .data-bar {
   display: flex;
@@ -164,7 +168,7 @@ h3 { font-size: 1.08rem; }
 
 .fields, .range-form, .spec-form { display: grid; gap: 12px; }
 
-.range-form { grid-template-columns: 1fr 1fr auto; align-items: end; }
+.range-form { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 8px; }
 
 .range-form .primary { width: auto; min-width: 132px; }
 
@@ -180,6 +184,35 @@ input, select {
 }
 
 input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
+
+.date-field { gap: 2px; }
+.date-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid #ddcbb6;
+  border-radius: 12px;
+  background: white;
+  font-size: 0.875rem;
+}
+.date-control:focus-within { outline: 3px solid #a67c3d; outline-offset: 2px; }
+.date-control input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.date-control input::-webkit-calendar-picker-indicator {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  cursor: pointer;
+}
 
 .split { display: grid; grid-template-columns: 1fr 108px; gap: 10px; }
 
@@ -461,14 +494,14 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 }
 
 @media (max-width: 720px) {
-  .range-form { grid-template-columns: 1fr 1fr; }
-  .range-form .primary, .range-form .secondary { width: 100%; }
+  .range-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .range-form .primary { grid-column: 1 / -1; width: 100%; }
 }
 
 @media screen and (max-width: 560px) {
   .page { padding-inline: 12px; }
   h1 { font-size: 1.45rem; }
-  .spec-form, .range-form { grid-template-columns: 1fr; }
+  .spec-form { grid-template-columns: 1fr; }
   .split { grid-template-columns: 1fr 96px; }
   .stats, .contact-nums { grid-template-columns: 1fr; }
   .stock-nums { grid-template-columns: 1fr 1fr 1fr; }
@@ -497,7 +530,7 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 
 .filter-dates {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -531,8 +564,14 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 .data-bar, .list-filter { margin-top: 8px; }
 .data-section .status { margin-bottom: 0; }
 
-.quick-dates { display: flex; flex-wrap: wrap; gap: 8px; }
-.quick-dates button { min-height: 44px; padding: 6px 12px; }
+.quick-dates { display: flex; gap: 6px; }
+.quick-dates button {
+  min-height: 38px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
 .range-form .quick-dates { grid-column: 1 / -1; }
 
 .editing-form { border-color: var(--lacquer); }
@@ -540,9 +579,9 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   margin: 8px 0 12px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--low-bg);
-  color: var(--low);
-  font-weight: 700;
+  background: var(--lacquer);
+  color: var(--cream);
+  font-weight: 800;
   overflow-wrap: anywhere;
 }
 

@@ -478,6 +478,11 @@ test("saved 只 records can be corrected one at a time through the entry form", 
     scrollIntoView() {}
   }
   const form = new EntryForm();
+  const dateDisplay = {};
+  Object.assign(form.elements.date, {
+    type: "date",
+    parentElement: { querySelector: () => dateDisplay },
+  });
   const error = {};
   const app = {
     addEventListener: (event, handler) => { events[event] = handler; },
@@ -515,6 +520,8 @@ test("saved 只 records can be corrected one at a time through the entry form", 
   }
 
   edit("purchase", "p1");
+  assert.equal(dateDisplay.textContent, "2026年11月18日");
+  assert.match(app.innerHTML, /data-date-display aria-hidden="true">选日期</);
   assert.equal(form.elements.quantity.value, "");
   assert.equal(form.elements.unitPrice.value, "");
   assert.doesNotMatch(app.innerHTML, /name="unit"/);

@@ -25,7 +25,7 @@ export function renderApp(model) {
             <h1>螃蟹交易管理</h1>
           </div>
         </div>
-        <p class="local-note">数据只存在这台手机上，记得常导出备份。<br>上次备份：${model.lastBackup ? formatMonthDay(model.lastBackup) : "还没备份"}</p>
+        <p class="local-note">数据只存在这台手机上，记得常导出备份。<br>上次备份：${model.lastBackup ? formatMonthDay(model.lastBackup) : "还没备份"} <a class="data-link" href="#data-section">数据/备份</a></p>
       </header>
       <nav class="tabs" aria-label="账本分页">
         ${TABS.map((tab) => `
@@ -35,7 +35,7 @@ export function renderApp(model) {
       ${model.message ? status(model.message, model.messageTone, "status") : ""}
       <main id="panel">${panel(model)}</main>
       ${legacySection(model)}
-      <section class="card data-section">
+      <section id="data-section" class="card data-section" tabindex="-1">
         <h2>数据</h2>
         <div class="data-bar">
           <button type="button" id="load-sample">看看示例</button>
@@ -132,9 +132,7 @@ function tradePanel(model, kind) {
         ${editBanner(model)}
         <form id="entry-form" autocomplete="off">
           <div class="fields">
-            <label>日期
-              <input name="date" type="date" required>
-            </label>
+            ${dateField("日期", "date", "", true)}
             <label>${whoLabel}
               <input name="${whoName}" type="text" list="${whoName}-list" maxlength="40" placeholder="${whoPlaceholder}" required>
             </label>
@@ -142,6 +140,7 @@ function tradePanel(model, kind) {
             <label>规格
               <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
             </label>
+            ${specChoices(model.specs, isPurchase)}
             <label>数量（斤）
               <input name="quantity" type="text" inputmode="decimal" placeholder="例如：20" required>
             </label>
@@ -150,7 +149,6 @@ function tradePanel(model, kind) {
             </label>
             ${isPurchase ? "" : paymentFields()}
           </div>
-          ${specChoices(model.specs, isPurchase)}
           <p class="total-line">本笔合计 <strong id="total-preview">${formatMoney(0)}</strong></p>
           ${isPurchase ? "" : `<p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你卖完还剩多少。</p>`}
           <p id="form-error" class="form-error" hidden></p>
@@ -272,6 +270,15 @@ function noMatches() {
   return '<div class="empty"><p>没有找到记录。</p></div>';
 }
 
+function dateField(label, name, value = "", required = false) {
+  return `<label class="date-field">${label}
+    <span class="date-control">
+      <span data-date-display aria-hidden="true">${esc(formatDate(value) || "选日期")}</span>
+      <input type="date" name="${name}" value="${esc(value)}"${required ? " required" : ""}>
+    </span>
+  </label>`;
+}
+
 function quickDates() {
   return `
     <div class="quick-dates" role="group" aria-label="快捷日期">
@@ -301,8 +308,8 @@ function listFilter(kind, { query = "", from = "", to = "" } = {}) {
       </label>
       ${quickDates()}
       <div class="filter-dates">
-        <label>开始日期<input type="date" name="from" value="${esc(from)}"></label>
-        <label>结束日期<input type="date" name="to" value="${esc(to)}"></label>
+        ${dateField("从", "from", from)}
+        ${dateField("到", "to", to)}
       </div>
     </form>
   `;
@@ -360,12 +367,11 @@ function lossForm(model, editing) {
       ${editBanner(model)}
       <form id="entry-form" autocomplete="off">
         <div class="fields">
-          <label>日期
-            <input name="date" type="date" required>
-          </label>
+          ${dateField("日期", "date", "", true)}
           <label>规格
             <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
           </label>
+          ${specChoices(model.specs, false)}
           <label>数量（斤）
             <input name="quantity" type="text" inputmode="decimal" placeholder="例如：2" required>
           </label>
@@ -373,7 +379,6 @@ function lossForm(model, editing) {
             <input name="note" type="text" maxlength="80" placeholder="例如：运输途中死了">
           </label>
         </div>
-        ${specChoices(model.specs, false)}
         <p class="total-line">按平均进价 <strong id="total-preview">${formatMoney(0)}</strong></p>
         <p class="hint">金额用这种规格的全部按斤进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。</p>
         <p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你损耗之后还剩多少。</p>
@@ -498,12 +503,8 @@ function accountsPanel(model) {
           </label>
         ` : ""}
         ${quickDates()}
-        <label>从
-          <input name="from" type="date" value="${esc(model.range.from)}">
-        </label>
-        <label>到
-          <input name="to" type="date" value="${esc(model.range.to)}">
-        </label>
+        ${dateField("从", "from", model.range.from)}
+        ${dateField("到", "to", model.range.to)}
         <button type="submit" class="primary">${statement ? "查看对账单" : "按这段看"}</button>
       </form>
       <p class="hint">可以只填开始，或只填结束。两个都空着就是全部。开始和结束这两天都算在内。</p>

@@ -76,9 +76,6 @@ h3 { font-size: 1.08rem; }
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
-  position: sticky;
-  top: 0;
-  z-index: 5;
   padding: 10px 0;
   background: rgba(243, 236, 223, 0.94);
 }
@@ -92,7 +89,7 @@ h3 { font-size: 1.08rem; }
   font-weight: 700;
 }
 
-.tab[aria-selected="true"], .subtab[aria-pressed="true"] {
+.tab[aria-pressed="true"], .subtab[aria-pressed="true"] {
   background: var(--lacquer);
   border-color: var(--lacquer);
   color: var(--cream);
@@ -138,7 +135,7 @@ h3 { font-size: 1.08rem; }
   font-size: 1.05rem;
 }
 
-.primary:hover, .tab[aria-selected="true"]:hover, .subtab[aria-pressed="true"]:hover { background: var(--lacquer-deep); }
+.primary:hover, .tab[aria-pressed="true"]:hover, .subtab[aria-pressed="true"]:hover { background: var(--lacquer-deep); }
 
 .secondary { background: white; }
 
@@ -162,12 +159,12 @@ h3 { font-size: 1.08rem; }
   border-radius: 20px;
   box-shadow: var(--shadow);
   padding: 16px;
-  scroll-margin-top: 88px;
+  scroll-margin-top: 12px;
 }
 
 .fields, .range-form, .spec-form { display: grid; gap: 12px; }
 
-.range-form { grid-template-columns: 1fr 1fr auto auto; align-items: end; }
+.range-form { grid-template-columns: 1fr 1fr auto; align-items: end; }
 
 .range-form .primary { width: auto; min-width: 132px; }
 
@@ -322,7 +319,7 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 .pay { font-size: 0.92rem; font-weight: 700; }
 
 .pay-done { color: var(--ok); }
-.pay-due, .pay-part { color: var(--bad); }
+.pay-due { color: var(--bad); background: var(--bad-bg); padding: 2px 8px; border-radius: 8px; }
 
 .empty { display: grid; gap: 6px; padding: 12px 0 4px; }
 
@@ -450,7 +447,6 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 @media (min-width: 900px) {
   .workspace { grid-template-columns: 340px 1fr; align-items: start; }
   .specs-card { grid-column: 1 / -1; }
-  .form-card { position: sticky; top: 78px; scroll-margin-top: 88px; }
 }
 
 @media (max-width: 980px) {
@@ -469,8 +465,7 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   .range-form .primary, .range-form .secondary { width: 100%; }
 }
 
-@media (max-width: 560px) {
-  .tabs { grid-template-columns: 1fr 1fr; }
+@media screen and (max-width: 560px) {
   .page { padding-inline: 12px; }
   h1 { font-size: 1.45rem; }
   .spec-form, .range-form { grid-template-columns: 1fr; }
@@ -530,6 +525,74 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   padding: 6px;
   border-bottom: 1px solid currentColor;
   text-align: left;
+}
+
+.page > .card { margin-top: 16px; }
+.data-bar, .list-filter { margin-top: 8px; }
+.data-section .status { margin-bottom: 0; }
+
+.quick-dates { display: flex; flex-wrap: wrap; gap: 8px; }
+.quick-dates button { min-height: 44px; padding: 6px 12px; }
+.range-form .quick-dates { grid-column: 1 / -1; }
+
+.editing-form { border-color: var(--lacquer); }
+.edit-banner {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--low-bg);
+  color: var(--low);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.statement-cards { display: none; }
+
+@media screen and (max-width: 720px), screen and (max-width: 950px) and (pointer: coarse) {
+  html {
+    --tab-height: calc(68px + env(safe-area-inset-bottom, 0px));
+    scroll-padding-bottom: var(--tab-height);
+  }
+
+  .page {
+    padding-top: max(20px, env(safe-area-inset-top));
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-bottom: calc(var(--tab-height) + 16px);
+    padding-left: max(12px, env(safe-area-inset-left));
+  }
+
+  .tabs {
+    position: fixed;
+    z-index: 5;
+    inset: auto 0 0;
+    height: var(--tab-height);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    padding: 7px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    border-top: 1px solid #e0d3c2;
+    background: var(--paper);
+  }
+
+  .tab { min-width: 0; padding-inline: 2px; }
+}
+
+@media screen and (max-width: 560px) {
+  .statement-table { display: none; }
+  .statement-cards { display: grid; gap: 8px; margin-top: 10px; }
+  .statement-row {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px;
+    overflow-wrap: anywhere;
+  }
+  .statement-row dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    margin: 6px 0 0;
+  }
+  .statement-row dt { color: var(--ink-soft); }
+  .statement-row dd { margin: 0; font-weight: 700; }
 }
 
 @media print {

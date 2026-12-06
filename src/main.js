@@ -1,4 +1,4 @@
-import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
+import { formatDate, formatMoney, formatQty, quickDateRange, todayISO } from "./format.js";
 import {
   allocatedCost,
   availableStock,
@@ -14,8 +14,8 @@ import {
   roundQty,
   sampleData,
 } from "./ledger.js";
-import { loadRaw, saveState } from "./store.js";
-import { renderApp } from "./view.js";
+import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
+import { renderApp, renderListResults } from "./view.js";
 
 const app = document.querySelector("#app");
 
@@ -30,6 +30,7 @@ const view = {
   message: "",
   messageTone: "info",
   flashId: null,
+  lastBackup: loadLastBackup(),
 };
 
 let state = boot();
@@ -53,6 +54,11 @@ function boot() {
 }
 
 function buildModel() {
+  const legacyFilter = view.filters.legacy ?? {};
+  const legacyLists = ["purchase", "sale", "loss"].map((kind) => ({
+    kind,
+    records: recordsFor(kind).filter((row) => row.unit === "只"),
+  }));
   const model = {
     tab: view.tab,
     accountsView: view.accountsView,
@@ -64,10 +70,14 @@ function buildModel() {
     message: view.message,
     messageTone: view.messageTone,
     flashId: view.flashId,
-    hasRecords: hasLedgerRecords(),
-    legacyRecords: ["purchase", "sale", "loss"].flatMap((kind) =>
-      recordsFor(kind).filter((row) => row.unit === "只")
-        .map((record) => ({ kind, label: labelFor(kind), record })),
+    lastBackup: view.lastBackup ? todayISO(new Date(view.lastBackup)) : null,
+    dataMessage: view.dataMessage,
+    dataMessageTone: view.dataMessageTone,
+    editRecord: view.editing && recordsFor(view.editing.type).find((row) => row.id === view.editing.id),
+    legacyFilter,
+    legacyCount: legacyLists.reduce((count, { records }) => count + records.length, 0),
+    legacyRecords: legacyLists.flatMap(({ kind, records }) =>
+      filterRecords(records, legacyFilter).map((record) => ({ kind, label: labelFor(kind), record })),
     ),
   };
 
@@ -126,6 +136,7 @@ function onClick(event) {
     const next = accountsView.dataset.accounts;
     if (next !== "profit" && next !== "customers" && next !== "suppliers" && next !== "statement") return;
     if (next === view.accountsView) return;
+    if (view.accountsView === "statement") rememberStatementCustomer();
     view.accountsView = next;
     view.message = "";
     render();
@@ -143,11 +154,11 @@ function onClick(event) {
   const csv = event.target.closest("[data-csv]");
   if (csv) {
     const kind = csv.dataset.csv;
-    download(ledgerCsv(state, kind), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
-    return;
-  }
-  if (event.target.closest("#clear-filter")) {
-    setListFilter({});
+    const filter = view.tab === "accounts" ? view.range : view.filters[kind];
+    const key = listKey(kind);
+    const legacyMatches = new Set(filterRecords(state[key].filter((row) => row.unit === "只"), view.filters.legacy));
+    const records = state[key].filter((row) => row.unit === "斤" || legacyMatches.has(row));
+    download(ledgerCsv({ ...state, [key]: records }, kind, filter), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
     return;
   }
   if (event.target.closest("#clear-all")) {
@@ -160,10 +171,19 @@ function onClick(event) {
     setMessage("已取消修改。", "info", { keepForm: false });
     return;
   }
-  if (event.target.closest("#range-all")) {
-    if (view.accountsView === "statement") rememberStatementCustomer();
-    view.range = { from: "", to: "" };
-    setMessage("", "info");
+  const period = event.target.closest("[data-period]");
+  if (period) {
+    const range = quickDateRange(period.dataset.period);
+    const form = period.form;
+    if (form.id === "range-form") {
+      if (view.accountsView === "statement") rememberStatementCustomer();
+      view.range = range;
+      setMessage("", "info");
+    } else {
+      form.elements.from.value = range.from;
+      form.elements.to.value = range.to;
+      updateListFilter(form);
+    }
     return;
   }
   const fill = event.target.closest("[data-fill-spec]");
@@ -198,11 +218,6 @@ function onClick(event) {
 function onSubmit(event) {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
-  if (form.id === "list-filter") {
-    event.preventDefault();
-    setListFilter(Object.fromEntries(new FormData(form)));
-    return;
-  }
   if (form.id === "range-form") {
     event.preventDefault();
     const data = new FormData(form);
@@ -221,13 +236,17 @@ function onSubmit(event) {
   if (form.id === "entry-form") {
     event.preventDefault();
     saveEntry(new FormData(form));
+    return;
   }
+  if (form.matches("[data-list-filter]")) event.preventDefault();
 }
 
-function setListFilter(filter) {
-  view.filters[kindForTab(view.tab)] = filter;
+function updateListFilter(form) {
+  const kind = form.dataset.listFilter;
+  view.filters[kind] = Object.fromEntries(new FormData(form));
   view.flashId = null;
-  setMessage("", "info");
+  const results = app.querySelector(`[data-filter-results="${kind}"]`);
+  results.innerHTML = renderListResults(buildModel(), kind);
 }
 
 function rememberStatementCustomer() {
@@ -239,6 +258,11 @@ function onField(event) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (file) importBackup(file);
+    return;
+  }
+  const filter = event.target.closest?.("[data-list-filter]");
+  if (filter) {
+    if (!event.isComposing && (event.type === "input" || event.target.type === "date")) updateListFilter(filter);
     return;
   }
   const form = event.target.closest?.("#entry-form");
@@ -258,6 +282,7 @@ function setTab(tab) {
   if (tab !== "purchase" && tab !== "sale" && tab !== "inventory" && tab !== "accounts") return;
   if (tab === view.tab) return;
   view.tab = tab;
+  view.dataMessage = "";
   view.form = null;
   view.flashId = null;
   if (view.editing && tabForEditing(view.editing.type) !== tab) view.editing = null;
@@ -402,7 +427,9 @@ function startEdit(type, id) {
   view.message = "";
   view.flashId = null;
   render();
-  app.querySelector("#entry-form")?.scrollIntoView({ block: "start" });
+  const formCard = app.querySelector(".editing-form");
+  formCard?.focus({ preventScroll: true });
+  formCard?.scrollIntoView({ block: "start" });
 }
 
 function loadSample() {
@@ -415,7 +442,7 @@ function loadSample() {
   view.filters = {};
   view.statementCustomer = "";
   view.flashId = null;
-  setMessage(
+  setDataMessage(
     saved ? "已填入示例账。里面有进货、卖货、一笔损耗，还有客户和供货人。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
     saved ? "good" : "bad",
     { keepForm: false },
@@ -424,10 +451,10 @@ function loadSample() {
 
 function clearAll() {
   if (!hasLedgerRecords()) {
-    setMessage("现在本来就是空的。", "info");
+    setDataMessage("现在本来就是空的。", "info");
     return;
   }
-  if (!confirm("清空后，这个浏览器里的进货、卖货和损耗都会删掉，没法撤销。客户、供货人和常用规格会留下。建议先点「导出备份」。确定清空吗？")) return;
+  if (!confirmsClear(prompt("清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。"))) return;
   const specs = state.specs.length ? state.specs : emptyState().specs;
   state = { ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers };
   const saved = saveState(state);
@@ -437,13 +464,14 @@ function clearAll() {
   view.filters = {};
   view.statementCustomer = "";
   view.flashId = null;
-  setMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
+  setDataMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
 }
 
 function exportBackup() {
+  const now = new Date();
   const payload = {
     version: 2,
-    exportedAt: new Date().toISOString(),
+    exportedAt: now.toISOString(),
     purchases: state.purchases,
     sales: state.sales,
     losses: state.losses,
@@ -452,7 +480,9 @@ function exportBackup() {
     suppliers: state.suppliers,
   };
   download(`${JSON.stringify(payload, null, 2)}\n`, "application/json", `螃蟹账本-${todayISO()}.json`);
-  setMessage("备份文件已开始下载。请把它收好，换电脑或清浏览器之前靠它找回。", "good");
+  view.lastBackup = payload.exportedAt;
+  const saved = saveLastBackup(view.lastBackup);
+  setDataMessage(saved ? "已开始下载备份。" : "已开始下载备份，但备份日期没能存下。", saved ? "good" : "bad");
 }
 
 function download(content, type, filename) {
@@ -472,12 +502,12 @@ async function importBackup(file) {
   try {
     text = await file.text();
   } catch {
-    setMessage("这个文件读不了。", "bad");
+    setDataMessage("这个文件读不了。", "bad");
     return;
   }
   const result = normalizeState(text);
   if (!result.ok) {
-    setMessage(result.error, "bad");
+    setDataMessage(result.error, "bad");
     return;
   }
   if (hasLedgerRecords() && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
@@ -490,7 +520,7 @@ async function importBackup(file) {
   view.statementCustomer = "";
   view.flashId = null;
   const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
-  setMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
+  setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
 }
 
 function addSpec(raw) {
@@ -676,6 +706,14 @@ function paintStockHint(hint, data, quantity, verb) {
 function rememberForm() {
   const form = app.querySelector("#entry-form");
   view.form = form ? Object.fromEntries(new FormData(form).entries()) : null;
+}
+
+function setDataMessage(text, tone, { keepForm = true } = {}) {
+  view.dataMessage = text;
+  view.dataMessageTone = tone;
+  view.flashId = null;
+  setMessage("", "info", { keepForm });
+  app.querySelector(".data-section .status")?.scrollIntoView({ block: "nearest" });
 }
 
 function setMessage(text, tone = "info", { keepForm = true } = {}) {

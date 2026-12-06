@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { quickDateRange } from "../src/format.js";
+import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
   allocatedCost,
   availableStock,
@@ -692,4 +694,53 @@ test("a statement lists only the chosen customer's weighed sales and sums rounde
   assert.deepEqual(customerStatement(sales, "", range).rows, []);
   assert.deepEqual(customerStatement(sales, sale.customer, { from: end.date, to: start.date }).totals,
     { quantity: 0, amount: 0, paid: 0, owed: 0 });
+});
+
+test("CSV applies both the search and date filters for each record type", () => {
+  const data = sample();
+  const cases = [
+    ["purchase", "老王", "2026-11-18", 2],
+    ["sale", "张记", "2026-11-27", 1],
+    ["loss", "运输", "2026-11-23", 1],
+  ];
+  for (const [kind, query, date, count] of cases) {
+    const lines = (filter) => ledgerCsv(data, kind, filter).trimEnd().split("\r\n");
+    const [header, ...rows] = lines({ query, from: date, to: date });
+    assert.equal(header, lines({})[0]);
+    assert.equal(rows.length, count);
+    assert.ok(rows.every((row) => row.includes(query) && row.includes(date)));
+    assert.deepEqual(lines({ query, from: "2026-11-28" }), [header]);
+    assert.deepEqual(lines({ query: "不存在", from: date, to: date }), [header]);
+  }
+});
+
+test("last backup time persists separately from the ledger and handles unavailable storage", () => {
+  const ledgerKey = "crab-trade-ledger-v1";
+  const ledger = JSON.stringify(sample());
+  const items = new Map([[ledgerKey, ledger]]);
+  const storage = { getItem: (key) => items.get(key), setItem: (key, value) => items.set(key, value) };
+  assert.equal(loadLastBackup(storage), null);
+  const exportedAt = "2026-11-27T18:46:00.000Z";
+  assert.equal(saveLastBackup(exportedAt, storage), true);
+  assert.equal(loadLastBackup(storage), exportedAt);
+  assert.equal(items.get(ledgerKey), ledger);
+  assert.equal(items.size, 2);
+  assert.equal(loadLastBackup({ getItem: () => "错误日期" }), null);
+  assert.equal(loadLastBackup({ getItem() { throw new Error("blocked"); } }), null);
+  assert.equal(saveLastBackup(exportedAt, { setItem() { throw new Error("blocked"); } }), false);
+});
+
+test("clearing requires the exact confirmation and rejects cancellation", () => {
+  assert.equal(confirmsClear("清空"), true);
+  for (const value of [null, "", " 清空", "清空 ", "清空全部", "清"]) {
+    assert.equal(confirmsClear(value), false);
+  }
+});
+
+test("quick dates use full local calendar months across year boundaries and leap days", () => {
+  const january = new Date(2026, 0, 1, 0, 30);
+  assert.deepEqual(quickDateRange("this-month", january), { from: "2026-01-01", to: "2026-01-31" });
+  assert.deepEqual(quickDateRange("last-month", january), { from: "2025-12-01", to: "2025-12-31" });
+  assert.deepEqual(quickDateRange("last-month", new Date(2024, 2, 1)), { from: "2024-02-01", to: "2024-02-29" });
+  assert.deepEqual(quickDateRange("all", january), { from: "", to: "" });
 });

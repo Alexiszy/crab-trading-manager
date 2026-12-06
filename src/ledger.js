@@ -475,20 +475,20 @@ export function customerStatement(sales, customer, range = {}) {
   };
 }
 
-export function ledgerCsv(state, kind) {
+export function ledgerCsv(state, kind, filter = {}) {
   const header = ["日期", "规格", "数量", "单位"];
   const common = (row) => [row.date, row.spec, row.quantity, row.unit];
   switch (kind) {
     case "purchase":
-      return csv(["供货人", ...header, "单价（元）", "金额（元）"], state.purchases.map((row) =>
+      return csv(["供货人", ...header, "单价（元）", "金额（元）"], filterRecords(state.purchases, filter).map((row) =>
         [row.supplier, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice)],
       ));
     case "sale":
-      return csv(["客户", ...header, "单价（元）", "金额（元）", "已收（元）", "还欠（元）"], state.sales.map((row) =>
+      return csv(["客户", ...header, "单价（元）", "金额（元）", "已收（元）", "还欠（元）"], filterRecords(state.sales, filter).map((row) =>
         [row.customer, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice), receivedOf(row), amountOwed(row)],
       ));
     case "loss":
-      return csv([...header, "备注"], state.losses.map((row) => [...common(row), row.note]));
+      return csv([...header, "备注"], filterRecords(state.losses, filter).map((row) => [...common(row), row.note]));
     default:
       throw new Error(`未知记录: ${kind}`);
   }

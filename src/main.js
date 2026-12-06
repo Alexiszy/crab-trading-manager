@@ -8,11 +8,14 @@ import {
   ledgerCsv,
   emptyState,
   lineTotal,
+  isIsoDate,
   normalizeState,
   replaceRecord,
+  roundMoney,
   roundQty,
   sampleData,
   stockChange,
+  sumMoney,
 } from "./ledger.js";
 import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
 import { renderApp, renderListResults } from "./view.js";
@@ -599,7 +602,7 @@ function buildRecord(kind, data) {
   const total = lineTotal(priced.quantity, priced.unitPrice);
   const typed = String(data.amountReceived ?? "").trim();
   const received = data.payment === "paid" ? total : (typed === "" ? 0 : parseNumber(typed));
-  return { ...priced, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
+  return { ...priced, customer: data.customer.trim(), amountReceived: roundMoney(received) };
 }
 
 function restoreForm() {
@@ -825,8 +828,7 @@ function kindForTab(tab) {
 }
 
 function sumTotals(records) {
-  const cents = records.reduce((sum, record) => sum + Math.round(lineTotal(record.quantity, record.unitPrice) * 100), 0);
-  return cents / 100;
+  return sumMoney(records.map((record) => lineTotal(record.quantity, record.unitPrice)));
 }
 
 function byRecent(a, b) {
@@ -834,21 +836,10 @@ function byRecent(a, b) {
   return a.id < b.id ? 1 : -1;
 }
 
-function roundMoney(value) {
-  return Math.round(value * 100) / 100;
-}
-
 function parseNumber(raw) {
   const text = String(raw ?? "").trim().replace(/，/g, ".").replace(/,/g, "");
   if (!/^\d+(\.\d*)?$/.test(text)) return null;
   return Number(text.endsWith(".") ? text.slice(0, -1) : text);
-}
-
-function isIsoDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function cssEscape(value) {

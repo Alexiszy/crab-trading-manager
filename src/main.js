@@ -1,7 +1,6 @@
 import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
 import {
   allocatedCost,
-  availableStock,
   computeAccounts,
   computeInventory,
   emptyState,
@@ -9,6 +8,7 @@ import {
   normalizeState,
   roundQty,
   sampleData,
+  stockChange,
 } from "./ledger.js";
 import { loadRaw, saveState } from "./store.js";
 import { renderApp } from "./view.js";
@@ -253,10 +253,9 @@ function saveEntry(formData) {
 function savePurchase(record) {
   const wasEditing = view.editing?.type === "purchase";
   const next = replaceRecord(state.purchases, record);
-  const before = stockOf(state.purchases, state.sales, record.spec, record.unit);
-  const after = stockOf(next, state.sales, record.spec, record.unit);
-  if (after < 0 && after < before) {
-    const ok = confirm(`这样记完，「${record.spec} / ${record.unit}」的库存会变成 ${formatQty(after)}。仍要保存吗？`);
+  const change = stockChange(state, { ...state, purchases: next }, record.spec);
+  if (change?.warn) {
+    const ok = confirm(`这样记完，「${record.spec} / ${record.unit}」的库存会变成 ${formatQty(change.after)}。仍要保存吗？`);
     if (!ok) return;
   }
   commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
@@ -264,14 +263,9 @@ function savePurchase(record) {
 
 export function saveSale(record) {
   const wasEditing = view.editing?.type === "sale";
-  const excludeId = wasEditing ? record.id : undefined;
-  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, excludeId, state.losses);
-  const quantity = Number(record.quantity);
-  const remaining = have === null || !Number.isFinite(quantity)
-    ? null
-    : roundQty(have - quantity);
-  if (remaining !== null && remaining < 0 && remaining < have) {
-    const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
+  const change = draftChange("sale", record);
+  if (change?.warn) {
+    const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
     if (!ok) return;
   }
   const next = replaceRecord(state.sales, record);
@@ -280,12 +274,9 @@ export function saveSale(record) {
 
 function saveLoss(record) {
   const wasEditing = view.editing?.type === "loss";
-  const excludeId = wasEditing ? record.id : undefined;
-  const have = availableStock(state.purchases, state.sales, record.spec, record.unit, undefined, state.losses, excludeId);
-  const quantity = Number(record.quantity);
-  const remaining = have === null || !Number.isFinite(quantity) ? null : roundQty(have - quantity);
-  if (remaining !== null && remaining < 0 && remaining < have) {
-    const ok = confirm(`按目前库存，这笔损耗会让「${record.spec} / ${record.unit}」变成 ${formatQty(remaining)}。账可以照记。仍要保存吗？`);
+  const change = draftChange("loss", record);
+  if (change?.warn) {
+    const ok = confirm(`按目前库存，这笔损耗会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。账可以照记。仍要保存吗？`);
     if (!ok) return;
   }
   const next = replaceRecord(state.losses, record);
@@ -321,9 +312,8 @@ function removeRecord(kind, id) {
   let note = "";
   if (kind === "purchase") {
     const next = list.filter((row) => row.id !== id);
-    const before = stockOf(state.purchases, state.sales, record.spec, record.unit);
-    const after = stockOf(next, state.sales, record.spec, record.unit);
-    if (after < 0 && after < before) note = `删掉之后，「${record.spec}」会变成 ${formatQty(after)} ${record.unit}。`;
+    const change = stockChange(state, { ...state, purchases: next }, record.spec);
+    if (change?.warn) note = `删掉之后，「${record.spec}」会变成 ${formatQty(change.after)} ${record.unit}。`;
   }
   const noun = labelFor(kind);
   const detail = kind === "loss"
@@ -602,11 +592,11 @@ function paintStockHint(hint, data, quantity, verb) {
       : "写好规格和数量后，这里会告诉你卖完还剩多少。";
     return;
   }
-  const excludeSaleId = view.editing?.type === "sale" ? view.editing.id : undefined;
-  const excludeLossId = view.editing?.type === "loss" ? view.editing.id : undefined;
-  const have = availableStock(state.purchases, state.sales, spec, "斤", excludeSaleId, state.losses, excludeLossId);
-  if (have === null || !Number.isFinite(quantity)) return;
-  const remaining = roundQty(have - quantity);
+  const kind = verb === "损耗" ? "loss" : "sale";
+  const editingId = view.editing?.type === kind ? view.editing.id : undefined;
+  const change = draftChange(kind, { id: editingId, spec, unit: "斤", quantity });
+  if (!change) return;
+  const { before: have, after: remaining } = change;
   if (remaining < 0) {
     hint.className = "hint warn";
     const tail = verb === "损耗" ? "可以照记。" : "可以照记，但请核对是不是漏了进货。";
@@ -644,8 +634,10 @@ function clearFormError() {
   error.textContent = "";
 }
 
-function stockOf(purchases, sales, spec, unit) {
-  return availableStock(purchases, sales, spec, unit, undefined, state.losses) ?? 0;
+function draftChange(kind, record) {
+  const key = listKey(kind);
+  const before = { ...state, [key]: state[key].filter((row) => row.id !== record.id) };
+  return stockChange(before, { ...before, [key]: [...before[key], record] }, record.spec);
 }
 
 function hasLedgerRecords() {

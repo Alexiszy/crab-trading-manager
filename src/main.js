@@ -5,10 +5,13 @@ import {
   computeInventory,
   emptyState,
   lineTotal,
+  isIsoDate,
   normalizeState,
+  roundMoney,
   roundQty,
   sampleData,
   stockChange,
+  sumMoney,
 } from "./ledger.js";
 import { loadRaw, saveState } from "./store.js";
 import { renderApp } from "./view.js";
@@ -500,12 +503,12 @@ function buildRecord(kind, data) {
   };
   if (kind === "loss") return { ...record, note: String(data.note ?? "").trim() };
   const unitPrice = parseNumber(data.unitPrice);
-  const priced = { ...record, unitPrice: Math.round(unitPrice * 100) / 100 };
+  const priced = { ...record, unitPrice: roundMoney(unitPrice) };
   if (kind === "purchase") return { ...priced, supplier: data.supplier.trim() };
   const total = lineTotal(quantity, unitPrice);
   const typed = String(data.amountReceived ?? "").trim();
   const received = data.payment === "paid" ? total : (typed === "" ? 0 : parseNumber(typed));
-  return { ...priced, customer: data.customer.trim(), amountReceived: Math.round(received * 100) / 100 };
+  return { ...priced, customer: data.customer.trim(), amountReceived: roundMoney(received) };
 }
 
 function restoreForm() {
@@ -730,8 +733,7 @@ function replaceRecord(list, record) {
 }
 
 function sumTotals(records) {
-  const cents = records.reduce((sum, record) => sum + Math.round(lineTotal(record.quantity, record.unitPrice) * 100), 0);
-  return cents / 100;
+  return sumMoney(records.map((record) => lineTotal(record.quantity, record.unitPrice)));
 }
 
 function byRecent(a, b) {
@@ -743,13 +745,6 @@ function parseNumber(raw) {
   const text = String(raw ?? "").trim().replace(/，/g, ".").replace(/,/g, "");
   if (!/^\d+(\.\d*)?$/.test(text)) return null;
   return Number(text.endsWith(".") ? text.slice(0, -1) : text);
-}
-
-function isIsoDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function cssEscape(value) {

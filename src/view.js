@@ -1,5 +1,5 @@
 import { LOW_STOCK_AT, lineTotal } from "./ledger.js";
-import { formatDate, formatMoney, formatQty } from "./format.js";
+import { formatDate, formatMoney, formatQty, formatMonthDay } from "./format.js";
 
 const TABS = [
   { id: "purchase", label: "进货" },
@@ -23,47 +23,64 @@ export function renderApp(model) {
           ${crabMark()}
           <div>
             <h1>螃蟹交易管理</h1>
-            <p>进货、卖货、损耗、库存和谁还欠钱，都记在这一页。</p>
           </div>
         </div>
-        <p class="local-note">账只保存在这个浏览器里，不会上传。换手机、换电脑，或者清除浏览器记录之前，先点「导出备份」。</p>
+        <p class="local-note">数据只存在这台手机上，记得常导出备份。<br>上次备份：${model.lastBackup ? formatMonthDay(model.lastBackup) : "还没备份"} <a class="data-link" href="#data-section">数据/备份</a></p>
       </header>
       <nav class="tabs" aria-label="账本分页">
         ${TABS.map((tab) => `
-          <button type="button" class="tab" role="tab" data-tab="${tab.id}" data-testid="tab-${tab.id}" aria-selected="${model.tab === tab.id ? "true" : "false"}">${tab.label}</button>
+          <button type="button" class="tab" data-tab="${tab.id}" data-testid="tab-${tab.id}" aria-pressed="${model.tab === tab.id ? "true" : "false"}">${tab.label}</button>
         `).join("")}
       </nav>
-      <div class="data-bar">
-        <button type="button" id="load-sample">看看示例</button>
-        <button type="button" id="export-backup">导出备份</button>
-        <label class="file-btn">导入备份
-          <input id="import-file" type="file" accept="application/json,.json">
-        </label>
-        <details class="csv-menu">
-          <summary>导出 CSV</summary>
-          <div class="form-actions">
-            <button type="button" data-csv="purchase">进货 CSV</button>
-            <button type="button" data-csv="sale">卖货 CSV</button>
-            <button type="button" data-csv="loss">损耗 CSV</button>
-          </div>
-        </details>
-        <button type="button" id="clear-all" class="quiet-danger">清空全部</button>
-      </div>
-      ${model.message ? `<p id="status" class="status status-${esc(model.messageTone)}" role="status">${esc(model.message)}</p>` : ""}
-      ${model.hasRecords ? "" : `<p class="guide">还没有你的账。先在「进货」里记下第一笔买入；想先熟悉页面，点「看看示例」。</p>`}
-      ${legacySection(model.legacyRecords, model.editing)}
+      ${model.message ? status(model.message, model.messageTone, "status") : ""}
       <main id="panel">${panel(model)}</main>
+      ${legacySection(model)}
+      <section id="data-section" class="card data-section" tabindex="-1">
+        <h2>数据</h2>
+        <div class="data-bar">
+          <button type="button" id="load-sample">看看示例</button>
+          <button type="button" id="export-backup">导出备份</button>
+          <label class="file-btn">导入备份
+            <input id="import-file" type="file" accept="application/json,.json">
+          </label>
+          <details class="csv-menu">
+            <summary>导出 CSV</summary>
+            <div class="form-actions">
+              <button type="button" data-csv="purchase">进货 CSV</button>
+              <button type="button" data-csv="sale">卖货 CSV</button>
+              <button type="button" data-csv="loss">损耗 CSV</button>
+            </div>
+          </details>
+          <button type="button" id="clear-all" class="quiet-danger">清空全部</button>
+        </div>
+        ${model.dataMessage ? status(model.dataMessage, model.dataMessageTone, "data-status") : ""}
+      </section>
     </div>
   `;
 }
 
-function legacySection(records = [], editing) {
-  if (!records.length) return "";
+function status(message, tone, id) {
+  return `<p id="${id}" class="status status-${esc(tone)}" role="status">${esc(message)}</p>`;
+}
+
+function legacySection(model) {
+  if (!model.legacyCount) return "";
   return `
     <section class="card" aria-labelledby="legacy-heading">
-      <h2 id="legacy-heading">待补录斤数（${records.length} 笔旧记录）</h2>
+      <h2 id="legacy-heading">待补录斤数（${model.legacyCount} 笔旧记录）</h2>
       <p class="hint">这些记录原来按「只」记账，暂未计入库存和账目。请逐笔填写实际斤数，进货和卖货还需填写每斤单价。</p>
-      <ul>
+      ${listFilter("legacy", model.legacyFilter)}
+      <div data-filter-results="legacy">
+        ${legacyResults(model)}
+      </div>
+    </section>
+  `;
+}
+
+function legacyResults({ legacyRecords: records, legacyFilter, editing }) {
+  return `
+      ${rangeError(legacyFilter)}
+      ${records.length ? `<ul>
         ${records.map(({ kind, label, record }) => `
           <li>
             ${label} · ${formatDate(record.date)} · ${esc(record.spec)} · ${formatQty(record.quantity)} 只
@@ -75,8 +92,7 @@ function legacySection(records = [], editing) {
             <button type="button" class="quiet-danger" data-delete="${kind}" data-id="${esc(record.id)}">删除</button>
           </li>
         `).join("")}
-      </ul>
-    </section>
+      </ul>` : noMatches()}
   `;
 }
 
@@ -99,8 +115,6 @@ function panel(model) {
 
 function tradePanel(model, kind) {
   const isPurchase = kind === "purchase";
-  const records = isPurchase ? model.purchases : model.sales;
-  const total = isPurchase ? model.purchaseTotal : model.saleTotal;
   const editing = model.editing?.type === kind;
   const title = isPurchase
     ? (editing ? "修改这笔进货" : "记一笔进货")
@@ -110,17 +124,15 @@ function tradePanel(model, kind) {
   const whoPlaceholder = isPurchase ? "例如：阳澄湖老王" : "例如：张记酒店";
   const submitLabel = editing ? "保存修改" : (isPurchase ? "记下这笔进货" : "记下这笔卖货");
   const listTitle = isPurchase ? "进货记录" : "卖货记录";
-  const totalTestId = isPurchase ? "purchase-total" : "sale-total";
 
   return `
     <div class="workspace">
-      <section class="card form-card">
+      <section class="card form-card${editing ? " editing-form" : ""}"${editing ? ' tabindex="-1"' : ""}>
         <h2>${title}</h2>
+        ${editBanner(model)}
         <form id="entry-form" autocomplete="off">
           <div class="fields">
-            <label>日期
-              <input name="date" type="date" required>
-            </label>
+            ${dateField("日期", "date", "", true)}
             <label>${whoLabel}
               <input name="${whoName}" type="text" list="${whoName}-list" maxlength="40" placeholder="${whoPlaceholder}" required>
             </label>
@@ -128,6 +140,7 @@ function tradePanel(model, kind) {
             <label>规格
               <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
             </label>
+            ${specChoices(model.specs, isPurchase)}
             <label>数量（斤）
               <input name="quantity" type="text" inputmode="decimal" placeholder="例如：20" required>
             </label>
@@ -136,7 +149,6 @@ function tradePanel(model, kind) {
             </label>
             ${isPurchase ? "" : paymentFields()}
           </div>
-          ${specChoices(model.specs, isPurchase)}
           <p class="total-line">本笔合计 <strong id="total-preview">${formatMoney(0)}</strong></p>
           ${isPurchase ? "" : `<p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你卖完还剩多少。</p>`}
           <p id="form-error" class="form-error" hidden></p>
@@ -153,17 +165,30 @@ function tradePanel(model, kind) {
         </datalist>
       </section>
       <section class="card list-card">
-        <div class="list-head">
-          <h2>${listTitle}</h2>
-          <p data-testid="${totalTestId}" data-value="${total}">${hasFilter(model.filter) ? "找到" : "共"} ${records.length} 笔，合计 ${formatMoney(total)}</p>
+        <h2>${listTitle}</h2>
+        ${listFilter(kind, model.filter)}
+        <div data-filter-results="${kind}">
+          ${tradeResults(model, kind)}
         </div>
-        ${listFilter(model.filter)}
-        ${records.length === 0 ? (hasFilter(model.filter) ? noMatches() : emptyList(isPurchase)) : records.map((record) => recordCard(record, kind, model.flashId, editing && model.editing.id === record.id)).join("")}
       </section>
       ${isPurchase ? specManager(model.specs) : ""}
     </div>
   `;
 }
+
+function tradeResults(model, kind) {
+  const isPurchase = kind === "purchase";
+  const editing = model.editing?.type === kind;
+  const records = isPurchase ? model.purchases : model.sales;
+  const total = isPurchase ? model.purchaseTotal : model.saleTotal;
+  const totalTestId = isPurchase ? "purchase-total" : "sale-total";
+  return `
+          ${rangeError(model.filter)}
+          <p class="summary" data-testid="${totalTestId}" data-value="${total}">${hasFilter(model.filter) ? "找到" : "共"} ${records.length} 笔，合计 ${formatMoney(total)}</p>
+        ${records.length === 0 ? (hasFilter(model.filter) ? noMatches() : emptyList(isPurchase)) : records.map((record) => recordCard(record, kind, model.flashId, editing && model.editing.id === record.id)).join("")}
+  `;
+}
+
 
 function paymentFields() {
   return `
@@ -245,21 +270,47 @@ function noMatches() {
   return '<div class="empty"><p>没有找到记录。</p></div>';
 }
 
-function listFilter({ query = "", from = "", to = "" } = {}) {
+function dateField(label, name, value = "", required = false) {
+  return `<label class="date-field">${label}
+    <span class="date-control">
+      <span data-date-display aria-hidden="true">${esc(formatDate(value) || "选日期")}</span>
+      <input type="date" name="${name}" value="${esc(value)}"${required ? " required" : ""}>
+    </span>
+  </label>`;
+}
+
+function quickDates() {
   return `
-    <form id="list-filter" class="list-filter">
+    <div class="quick-dates" role="group" aria-label="快捷日期">
+      <button type="button" class="secondary" data-period="this-month">本月</button>
+      <button type="button" class="secondary" data-period="last-month">上月</button>
+      <button type="button" class="secondary" data-period="all">全部</button>
+    </div>
+  `;
+}
+
+function rangeError({ from, to } = {}) {
+  return from && to && from > to ? '<p class="form-error" role="alert">开始日期不能晚于结束日期。</p>' : "";
+}
+
+function editBanner(model) {
+  const record = model.editRecord;
+  if (!record) return "";
+  const mode = record.unit === "只" ? "正在补录" : "正在修改";
+  return `<p class="edit-banner" role="status">${mode} ${formatMonthDay(record.date)} ${esc(record.supplier || record.customer || record.spec)} 这一笔</p>`;
+}
+
+function listFilter(kind, { query = "", from = "", to = "" } = {}) {
+  return `
+    <form class="list-filter" data-list-filter="${kind}" role="search" aria-label="筛选记录">
       <label>搜索
         <input type="search" name="query" value="${esc(query)}" placeholder="名字、规格或备注">
       </label>
+      ${quickDates()}
       <div class="filter-dates">
-        <label>开始日期<input type="date" name="from" value="${esc(from)}"></label>
-        <label>结束日期<input type="date" name="to" value="${esc(to)}"></label>
+        ${dateField("从", "from", from)}
+        ${dateField("到", "to", to)}
       </div>
-      <div class="form-actions">
-        <button type="submit" class="secondary">筛选</button>
-        <button type="button" id="clear-filter" class="secondary">清除</button>
-      </div>
-      ${from && to && from > to ? '<p class="form-error" role="alert">开始日期不能晚于结束日期。</p>' : ""}
     </form>
   `;
 }
@@ -295,8 +346,7 @@ function paymentBadge(sale) {
   const received = Math.min(Math.max(Number(sale.amountReceived) || 0, 0), total);
   const owed = Math.round((total - received) * 100) / 100;
   if (owed <= 0) return `<p class="pay pay-done record-pay">已收齐</p>`;
-  if (received <= 0) return `<p class="pay pay-due record-pay">未收款，欠 ${formatMoney(owed)}</p>`;
-  return `<p class="pay pay-part record-pay">已收 ${formatMoney(received)}，还欠 ${formatMoney(owed)}</p>`;
+  return `<p class="pay pay-due record-pay">欠 ${formatMoney(owed)}</p>`;
 }
 
 function inventoryPanel(model) {
@@ -304,7 +354,7 @@ function inventoryPanel(model) {
   return `
     <div class="workspace">
       ${lossForm(model, editing)}
-      ${lossList(model, editing)}
+      ${lossList(model)}
     </div>
     ${stockSection(model)}
   `;
@@ -312,16 +362,16 @@ function inventoryPanel(model) {
 
 function lossForm(model, editing) {
   return `
-    <section class="card form-card">
+    <section class="card form-card${editing ? " editing-form" : ""}"${editing ? ' tabindex="-1"' : ""}>
       <h2>${editing ? "修改这笔损耗" : "记一笔损耗"}</h2>
+      ${editBanner(model)}
       <form id="entry-form" autocomplete="off">
         <div class="fields">
-          <label>日期
-            <input name="date" type="date" required>
-          </label>
+          ${dateField("日期", "date", "", true)}
           <label>规格
             <input name="spec" type="text" list="spec-list" maxlength="30" placeholder="例如：公蟹4两" required>
           </label>
+          ${specChoices(model.specs, false)}
           <label>数量（斤）
             <input name="quantity" type="text" inputmode="decimal" placeholder="例如：2" required>
           </label>
@@ -329,7 +379,6 @@ function lossForm(model, editing) {
             <input name="note" type="text" maxlength="80" placeholder="例如：运输途中死了">
           </label>
         </div>
-        ${specChoices(model.specs, false)}
         <p class="total-line">按平均进价 <strong id="total-preview">${formatMoney(0)}</strong></p>
         <p class="hint">金额用这种规格的全部按斤进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。</p>
         <p id="stock-hint" class="hint">写好规格和数量后，这里会告诉你损耗之后还剩多少。</p>
@@ -346,21 +395,30 @@ function lossForm(model, editing) {
   `;
 }
 
-function lossList(model, editing) {
-  const losses = model.losses;
+function lossList(model) {
   return `
     <section class="card list-card">
-      <div class="list-head">
-        <h2>损耗记录</h2>
-        <p data-testid="loss-count">${hasFilter(model.filter) ? "找到" : "共"} ${losses.length} 笔，金额按平均进价</p>
+      <h2>损耗记录</h2>
+      ${listFilter("loss", model.filter)}
+      <div data-filter-results="loss">
+          ${lossResults(model)}
       </div>
-      ${listFilter(model.filter)}
-      ${losses.length === 0
-        ? (hasFilter(model.filter) ? noMatches() : `<div class="empty"><p>还没有损耗。</p><p>蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。</p></div>`)
-        : losses.map((loss) => lossCard(loss, model.flashId, editing && model.editing.id === loss.id)).join("")}
     </section>
   `;
 }
+
+function lossResults(model) {
+  const losses = model.losses;
+  const editing = model.editing?.type === "loss";
+  return `
+        ${rangeError(model.filter)}
+        <p class="summary" data-testid="loss-count">${hasFilter(model.filter) ? "找到" : "共"} ${losses.length} 笔，金额按平均进价</p>
+      ${losses.length === 0
+        ? (hasFilter(model.filter) ? noMatches() : `<div class="empty"><p>还没有损耗。</p><p>蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。</p></div>`)
+        : losses.map((loss) => lossCard(loss, model.flashId, editing && model.editing.id === loss.id)).join("")}
+  `;
+}
+
 
 function lossCard(loss, flashId, isEditing) {
   const classes = ["record", isEditing ? "is-editing" : "", flashId === loss.id ? "is-fresh" : ""].filter(Boolean).join(" ");
@@ -427,6 +485,12 @@ function accountsPanel(model) {
   const accounts = model.accounts;
   const statement = model.accountsView === "statement";
   return `
+    <div class="subtabs" role="group" aria-label="账目内容">
+      ${accountButton(model, "profit", "利润")}
+      ${accountButton(model, "customers", "客户")}
+      ${accountButton(model, "suppliers", "供货人")}
+      ${accountButton(model, "statement", "对账单")}
+    </div>
     <section class="card range-card">
       <h2>看哪一段时间</h2>
       <form id="range-form" class="range-form">
@@ -438,25 +502,15 @@ function accountsPanel(model) {
             </select>
           </label>
         ` : ""}
-        <label>从
-          <input name="from" type="date" value="${esc(model.range.from)}">
-        </label>
-        <label>到
-          <input name="to" type="date" value="${esc(model.range.to)}">
-        </label>
+        ${quickDates()}
+        ${dateField("从", "from", model.range.from)}
+        ${dateField("到", "to", model.range.to)}
         <button type="submit" class="primary">${statement ? "查看对账单" : "按这段看"}</button>
-        <button type="button" id="range-all" class="secondary">看全部</button>
       </form>
       <p class="hint">可以只填开始，或只填结束。两个都空着就是全部。开始和结束这两天都算在内。</p>
       <p class="summary">${rangeLabel(model.range)}</p>
       ${accounts.invalidRange ? `<p class="form-error">开始日期要比结束日期早，或者选同一天。</p>` : ""}
     </section>
-    <div class="subtabs" role="group" aria-label="账目内容">
-      ${accountButton(model, "profit", "利润")}
-      ${accountButton(model, "customers", "客户")}
-      ${accountButton(model, "suppliers", "供货人")}
-      ${accountButton(model, "statement", "对账单")}
-    </div>
     ${accountsBody(model)}
   `;
 }
@@ -486,11 +540,20 @@ function accountsBody(model) {
 function statementSection(model) {
   if (!model.statementCustomer || model.accounts.invalidRange) return "";
   const { rows, totals } = model.statement;
-  const numbers = (row) => `
-    <td>${formatQty(row.quantity)}</td>
-    <td>${formatMoney(row.amount)}</td>
-    <td>${formatMoney(row.paid)}</td>
-    <td>${formatMoney(row.owed)}</td>
+  const figures = (row) => [
+    ["斤数", formatQty(row.quantity)],
+    ["金额", formatMoney(row.amount)],
+    ["已收", formatMoney(row.paid)],
+    ["还欠", formatMoney(row.owed)],
+  ];
+  const numbers = (row) => figures(row).map(([, value]) => `<td>${value}</td>`).join("");
+  const statementCard = (title, row) => `
+    <article class="statement-row">
+      <h3>${title}</h3>
+      <dl>
+        ${figures(row).map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}
+      </dl>
+    </article>
   `;
   return `
     <section class="card statement">
@@ -512,6 +575,12 @@ function statementSection(model) {
           </tbody>
           <tfoot><tr><th scope="row" colspan="2">合计</th>${numbers(totals)}</tr></tfoot>
         </table>
+      </div>
+      <div class="statement-cards">
+        ${rows.length
+          ? rows.map((row) => statementCard(`${formatDate(row.date)} · ${esc(row.spec)}`, row)).join("")
+          : "<p>这段时间没有卖货。</p>"}
+        ${statementCard("合计", totals)}
       </div>
     </section>
   `;
@@ -649,4 +718,11 @@ function esc(value) {
     '"': "&quot;",
     "'": "&#39;",
   }[char]));
+}
+
+
+export function renderListResults(model, kind) {
+  if (kind === "legacy") return legacyResults(model);
+  if (kind === "loss") return lossResults(model);
+  return tradeResults(model, kind);
 }

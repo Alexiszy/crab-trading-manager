@@ -40,6 +40,64 @@ test("saving a sale with a text quantity warns when it exceeds stock", async (t)
   assert.equal(setItem.mock.callCount(), 0);
 });
 
+test("failed saved-spec additions and removals leave the list unchanged and show errors", async (t) => {
+  const original = emptyState();
+  const existingSpec = original.specs[0];
+  const newSpec = "母蟹6两";
+  let stored = JSON.stringify(original);
+  let failWrites = true;
+  const events = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: () => null,
+  };
+  class SpecForm {
+    id = "spec-form";
+  }
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    HTMLFormElement: SpecForm,
+    FormData: class {
+      get(name) { return name === "spec" ? newSpec : null; }
+    },
+    localStorage: {
+      getItem: () => stored,
+      setItem(_key, value) {
+        if (failWrites) throw new DOMException("Storage is full", "QuotaExceededError");
+        stored = value;
+      },
+    },
+  });
+  await import("../src/main.js?saved-specs");
+
+  const add = () => events.submit({ target: new SpecForm(), preventDefault() {} });
+  const remove = () => events.click({
+    target: {
+      closest: (selector) => selector === "[data-remove-spec]" ? { dataset: { removeSpec: existingSpec } } : null,
+    },
+  });
+  const status = () => app.innerHTML.match(/<p id="status"[^>]*>[^<]*<\/p>/)?.[0];
+
+  add();
+  assert.match(status(), /status-bad.*没能保存.*未添加/);
+  assert.ok(!app.innerHTML.includes(`data-remove-spec="${newSpec}"`));
+  assert.deepEqual(JSON.parse(stored), original);
+
+  remove();
+  assert.match(status(), /status-bad.*没能保存.*未删除/);
+  assert.ok(app.innerHTML.includes(`data-remove-spec="${existingSpec}"`));
+  assert.deepEqual(JSON.parse(stored), original);
+
+  failWrites = false;
+  add();
+  assert.match(status(), /status-good.*已加上常用规格/);
+  assert.deepEqual(JSON.parse(stored).specs, [...original.specs, newSpec]);
+
+  remove();
+  assert.match(status(), /status-info.*已从常用规格去掉/);
+  assert.deepEqual(JSON.parse(stored).specs, [...original.specs.slice(1), newSpec]);
+});
+
 test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(36, 68), 2448);
   assert.equal(lineTotal(10, 240), 2400);

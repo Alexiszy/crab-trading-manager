@@ -22,7 +22,13 @@ const unitLiteral = ["斤", "只"].map((unit) => ({
   message: unitMessage,
 }));
 
+const dateSplit = {
+  selector: "CallExpression[callee.property.name='split'][arguments.0.value='-']",
+  message: "Parse YYYY-MM-DD dates with parseIsoDate() from src/ledger.js.",
+};
+
 const ledgerRules = [
+  dateSplit,
   ...moneyRounding,
   ...unitLiteral,
   {

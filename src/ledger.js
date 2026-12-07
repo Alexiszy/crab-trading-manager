@@ -425,11 +425,16 @@ function cleanId(id) {
   return value || crypto.randomUUID();
 }
 
-export function isIsoDate(value) {
-  if (!DATE_RE.test(value)) return false;
+export function parseIsoDate(value) {
+  if (!DATE_RE.test(value)) return null;
   const [year, month, day] = value.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  const real = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  return real ? { year, month, day } : null;
+}
+
+export function isIsoDate(value) {
+  return parseIsoDate(value) !== null;
 }
 
 function text(value) {

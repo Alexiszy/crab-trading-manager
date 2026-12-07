@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { quickDateRange } from "../src/format.js";
+import { formatDate, formatMonthDay, quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
   allocatedCost,
@@ -749,4 +749,13 @@ test("quick dates use full local calendar months across year boundaries and leap
   assert.deepEqual(quickDateRange("last-month", january), { from: "2025-12-01", to: "2025-12-31" });
   assert.deepEqual(quickDateRange("last-month", new Date(2024, 2, 1)), { from: "2024-02-01", to: "2024-02-29" });
   assert.deepEqual(quickDateRange("all", january), { from: "", to: "" });
+});
+
+test("date display agrees with the ledger's date check, so a bad date shows nothing instead of NaN", () => {
+  assert.equal(formatDate("2026-12-07"), "2026年12月7日");
+  assert.equal(formatMonthDay("2026-12-07"), "12月7日");
+  for (const bad of ["", undefined, "2026-13-45", "2026-02-30", "12月7日", "2026-1-5"]) {
+    assert.equal(formatDate(bad), "");
+    assert.equal(formatMonthDay(bad), "");
+  }
 });

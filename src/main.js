@@ -541,8 +541,12 @@ function addSpec(raw) {
   }
   const existed = state.specs.includes(spec);
   if (!existed) {
-    state = { ...state, specs: [...state.specs, spec] };
-    saveState(state);
+    const next = { ...state, specs: [...state.specs, spec] };
+    if (!saveState(next)) {
+      setMessage(`浏览器没能保存，未添加常用规格「${spec}」。`, "bad");
+      return;
+    }
+    state = next;
   }
   const input = app.querySelector('#entry-form [name="spec"]');
   if (input) input.value = spec;
@@ -550,9 +554,12 @@ function addSpec(raw) {
 }
 
 function removeSpec(spec) {
-  rememberForm();
-  state = { ...state, specs: state.specs.filter((item) => item !== spec) };
-  saveState(state);
+  const next = { ...state, specs: state.specs.filter((item) => item !== spec) };
+  if (!saveState(next)) {
+    setMessage(`浏览器没能保存，未删除常用规格「${spec}」。`, "bad");
+    return;
+  }
+  state = next;
   setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
 }
 

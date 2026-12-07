@@ -8,7 +8,10 @@ import {
   ledgerCsv,
   emptyState,
   lineTotal,
+  JIN,
   isIsoDate,
+  isLegacyCount,
+  isWeighed,
   normalizeState,
   replaceRecord,
   roundMoney,
@@ -60,7 +63,7 @@ function buildModel() {
   const legacyFilter = view.filters.legacy ?? {};
   const legacyLists = ["purchase", "sale", "loss"].map((kind) => ({
     kind,
-    records: recordsFor(kind).filter((row) => row.unit === "只"),
+    records: recordsFor(kind).filter(isLegacyCount),
   }));
   const model = {
     tab: view.tab,
@@ -90,16 +93,16 @@ function buildModel() {
 
   switch (model.tab) {
     case "purchase":
-      model.purchases = filterRecords(state.purchases.filter((row) => row.unit === "斤"), model.filter).sort(byRecent);
+      model.purchases = filterRecords(state.purchases.filter(isWeighed), model.filter).sort(byRecent);
       model.purchaseTotal = sumTotals(model.purchases);
       break;
     case "sale":
-      model.sales = filterRecords(state.sales.filter((row) => row.unit === "斤"), model.filter).sort(byRecent);
+      model.sales = filterRecords(state.sales.filter(isWeighed), model.filter).sort(byRecent);
       model.saleTotal = sumTotals(model.sales);
       break;
     case "inventory":
       model.inventory = computeInventory(state.purchases, state.sales, state.losses);
-      model.losses = filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent).map((row) => ({
+      model.losses = filterRecords(state.losses.filter(isWeighed), model.filter).sort(byRecent).map((row) => ({
         ...row,
         cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
       }));
@@ -159,8 +162,8 @@ function onClick(event) {
     const kind = csv.dataset.csv;
     const filter = view.tab === "accounts" ? view.range : view.filters[kind];
     const key = listKey(kind);
-    const legacyMatches = new Set(filterRecords(state[key].filter((row) => row.unit === "只"), view.filters.legacy));
-    const records = state[key].filter((row) => row.unit === "斤" || legacyMatches.has(row));
+    const legacyMatches = new Set(filterRecords(state[key].filter(isLegacyCount), view.filters.legacy));
+    const records = state[key].filter((row) => isWeighed(row) || legacyMatches.has(row));
     download(ledgerCsv({ ...state, [key]: records }, kind, filter), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
     return;
   }
@@ -332,7 +335,7 @@ function savePurchase(record) {
   const wasEditing = view.editing?.type === "purchase";
   const next = replaceRecord(state.purchases, record);
   const previous = wasEditing ? state.purchases.find((row) => row.id === record.id) : null;
-  if (previous?.unit === "斤" && previous.spec !== record.spec && !confirmPurchaseStock(next, previous)) return;
+  if (previous && isWeighed(previous) && previous.spec !== record.spec && !confirmPurchaseStock(next, previous)) return;
   if (!confirmPurchaseStock(next, record)) return;
   commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
 }
@@ -593,7 +596,7 @@ function buildRecord(kind, data) {
     date: data.date,
     spec: data.spec.trim(),
     quantity: roundQty(quantity),
-    unit: "斤",
+    unit: JIN,
   };
   if (kind === "loss") return { ...record, note: String(data.note ?? "").trim() };
   const unitPrice = parseNumber(data.unitPrice);
@@ -638,7 +641,7 @@ function valuesFromRecord(editing) {
   const list = recordsFor(editing.type);
   const record = list.find((row) => row.id === editing.id);
   if (!record) return defaultValues();
-  const legacy = record.unit === "只";
+  const legacy = isLegacyCount(record);
   const total = editing.type === "loss" ? 0 : lineTotal(record.quantity, record.unitPrice);
   const paid = !legacy && editing.type === "sale" && Number(record.amountReceived) >= total;
   return {
@@ -665,7 +668,7 @@ function updatePreview() {
   if (view.tab === "inventory") {
     const spec = String(data.spec ?? "").trim();
     const cost = quantity !== null
-      ? allocatedCost(state.purchases, spec, "斤", quantity)
+      ? allocatedCost(state.purchases, spec, JIN, quantity)
       : 0;
     if (totalEl) totalEl.textContent = formatMoney(cost);
   } else if (totalEl) {
@@ -692,7 +695,7 @@ function paintStockHint(hint, data, quantity, verb) {
   }
   const kind = verb === "损耗" ? "loss" : "sale";
   const editingId = view.editing?.type === kind ? view.editing.id : undefined;
-  const change = draftChange(kind, { id: editingId, spec, unit: "斤", quantity });
+  const change = draftChange(kind, { id: editingId, spec, unit: JIN, quantity });
   if (!change) return;
   const { before: have, after: remaining } = change;
   if (remaining < 0) {

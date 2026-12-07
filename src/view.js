@@ -1,4 +1,4 @@
-import { LOW_STOCK_AT, amountOwed, lineTotal } from "./ledger.js";
+import { LOW_STOCK_AT, amountOwed, isLegacyCount, lineTotal } from "./ledger.js";
 import { formatDate, formatMoney, formatQty, formatMonthDay } from "./format.js";
 
 const TABS = [
@@ -296,7 +296,7 @@ function rangeError({ from, to } = {}) {
 function editBanner(model) {
   const record = model.editRecord;
   if (!record) return "";
-  const mode = record.unit === "只" ? "正在补录" : "正在修改";
+  const mode = isLegacyCount(record) ? "正在补录" : "正在修改";
   return `<p class="edit-banner" role="status">${mode} ${formatMonthDay(record.date)} ${esc(record.supplier || record.customer || record.spec)} 这一笔</p>`;
 }
 

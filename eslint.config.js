@@ -12,8 +12,19 @@ const moneyRounding = [
   },
 ];
 
+const unitMessage = "Test a record's unit with isWeighed() or isLegacyCount(), and set it with JIN, from src/ledger.js.";
+const unitComparison = ["斤", "只"].map((unit) => ({
+  selector: `BinaryExpression > Literal[value='${unit}']`,
+  message: unitMessage,
+}));
+const unitLiteral = ["斤", "只"].map((unit) => ({
+  selector: `Literal[value='${unit}']`,
+  message: unitMessage,
+}));
+
 const ledgerRules = [
   ...moneyRounding,
+  ...unitLiteral,
   {
     selector: "Literal[regex.pattern='^\\\\d{4}-\\\\d{2}-\\\\d{2}$']",
     message: "Check dates with isIsoDate() from src/ledger.js.",
@@ -32,6 +43,6 @@ export default [
   },
   {
     files: ["src/ledger.js"],
-    rules: { "no-restricted-syntax": ["error", ...moneyRounding] },
+    rules: { "no-restricted-syntax": ["error", ...moneyRounding, ...unitComparison] },
   },
 ];

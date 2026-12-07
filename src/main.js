@@ -13,6 +13,7 @@ import {
   replaceRecord,
   roundQty,
   sampleData,
+  withLossCosts,
 } from "./ledger.js";
 import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
 import { renderApp, renderListResults } from "./view.js";
@@ -96,10 +97,10 @@ function buildModel() {
       break;
     case "inventory":
       model.inventory = computeInventory(state.purchases, state.sales, state.losses);
-      model.losses = filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent).map((row) => ({
-        ...row,
-        cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
-      }));
+      model.losses = withLossCosts(
+        state.purchases,
+        filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent),
+      );
       break;
     case "accounts":
       model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);

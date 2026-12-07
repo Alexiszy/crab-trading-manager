@@ -459,6 +459,39 @@ function mockGlobals(t, globals) {
   }
 }
 
+test("inventory loss results keep per-row costs when the loss list is filtered", async (t) => {
+  const data = sample();
+  const loss = data.losses[0];
+  const backup = {
+    ...data,
+    losses: [loss, { ...loss, id: "l2", quantity: 1, note: "筛选", date: "2026-12-01" }],
+  };
+  const events = {};
+  const results = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: (selector) => selector === '[data-filter-results="loss"]' ? results : null,
+  };
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    window: { scrollTo() {} },
+    localStorage: { getItem: () => JSON.stringify(backup) },
+    FormData: class {
+      constructor(form) { return Object.entries(form.filters); }
+    },
+  });
+  await import("../src/main.js?loss-costs");
+  const tab = { dataset: { tab: "inventory" } };
+  events.click({ target: { closest: () => tab } });
+
+  const costs = (html) => Array.from(html.matchAll(/data-testid="loss-cost" data-value="([^"]+)"/g), (match) => Number(match[1]));
+  assert.deepEqual(costs(app.innerHTML), [42.57, 170.29]);
+
+  const form = { dataset: { listFilter: "loss" }, filters: { query: "筛选", from: "2026-12-01" } };
+  events.input({ type: "input", target: { closest: () => form } });
+  assert.deepEqual(costs(results.innerHTML), [42.57]);
+});
+
 test("saved 只 records can be corrected one at a time through the entry form", async (t) => {
   const data = sample();
   const backup = {

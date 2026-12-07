@@ -131,6 +131,15 @@ export function allocatedCost(purchases, spec, unit, quantity) {
   return allocatedCents(costPools(purchases), spec, unit, quantity) / 100;
 }
 
+export function withLossCosts(purchases, losses) {
+  if (losses.length === 0) return [];
+  const pools = costPools(purchases);
+  return losses.map((row) => ({
+    ...row,
+    cost: allocatedCents(pools, row.spec, row.unit, row.quantity) / 100,
+  }));
+}
+
 export function computeAccounts(purchases, sales, range = {}, losses = []) {
   const from = text(range.from);
   const to = text(range.to);

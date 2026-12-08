@@ -1,3 +1,5 @@
+import { parseIsoDate } from "./ledger.js";
+
 const moneyFormatter = new Intl.NumberFormat("zh-CN", {
   style: "currency",
   currency: "CNY",
@@ -20,14 +22,13 @@ export function todayISO(now = new Date()) {
 }
 
 export function formatDate(iso) {
-  const [year, month, day] = String(iso ?? "").split("-");
-  if (!year || !month || !day) return "";
-  return `${year}年${Number(month)}月${Number(day)}日`;
+  const date = parseIsoDate(iso);
+  return date ? `${date.year}年${date.month}月${date.day}日` : "";
 }
 
 export function formatMonthDay(iso) {
-  const [, month, day] = String(iso).split("-");
-  return `${Number(month)}月${Number(day)}日`;
+  const date = parseIsoDate(iso);
+  return date ? `${date.month}月${date.day}日` : "";
 }
 
 export function quickDateRange(period, now = new Date()) {

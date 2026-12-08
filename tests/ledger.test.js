@@ -39,6 +39,64 @@ test("saving a sale with a text quantity warns when it exceeds stock", async (t)
   assert.equal(setItem.mock.callCount(), 0);
 });
 
+test("failed saved-spec additions and removals leave the list unchanged and show errors", async (t) => {
+  const original = emptyState();
+  const existingSpec = original.specs[0];
+  const newSpec = "母蟹6两";
+  let stored = JSON.stringify(original);
+  let failWrites = true;
+  const events = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: () => null,
+  };
+  class SpecForm {
+    id = "spec-form";
+  }
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    HTMLFormElement: SpecForm,
+    FormData: class {
+      get(name) { return name === "spec" ? newSpec : null; }
+    },
+    localStorage: {
+      getItem: () => stored,
+      setItem(_key, value) {
+        if (failWrites) throw new DOMException("Storage is full", "QuotaExceededError");
+        stored = value;
+      },
+    },
+  });
+  await import("../src/main.js?saved-specs");
+
+  const add = () => events.submit({ target: new SpecForm(), preventDefault() {} });
+  const remove = () => events.click({
+    target: {
+      closest: (selector) => selector === "[data-remove-spec]" ? { dataset: { removeSpec: existingSpec } } : null,
+    },
+  });
+  const status = () => app.innerHTML.match(/<p id="status"[^>]*>[^<]*<\/p>/)?.[0];
+
+  add();
+  assert.match(status(), /status-bad.*没能保存.*未添加/);
+  assert.ok(!app.innerHTML.includes(`data-remove-spec="${newSpec}"`));
+  assert.deepEqual(JSON.parse(stored), original);
+
+  remove();
+  assert.match(status(), /status-bad.*没能保存.*未删除/);
+  assert.ok(app.innerHTML.includes(`data-remove-spec="${existingSpec}"`));
+  assert.deepEqual(JSON.parse(stored), original);
+
+  failWrites = false;
+  add();
+  assert.match(status(), /status-good.*已加上常用规格/);
+  assert.deepEqual(JSON.parse(stored).specs, [...original.specs, newSpec]);
+
+  remove();
+  assert.match(status(), /status-info.*已从常用规格去掉/);
+  assert.deepEqual(JSON.parse(stored).specs, [...original.specs.slice(1), newSpec]);
+});
+
 test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(36, 68), 2448);
   assert.equal(lineTotal(10, 240), 2400);
@@ -457,6 +515,39 @@ function mockGlobals(t, globals) {
     });
   }
 }
+
+test("inventory loss results keep per-row costs when the loss list is filtered", async (t) => {
+  const data = sample();
+  const loss = data.losses[0];
+  const backup = {
+    ...data,
+    losses: [loss, { ...loss, id: "l2", quantity: 1, note: "筛选", date: "2026-12-01" }],
+  };
+  const events = {};
+  const results = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: (selector) => selector === '[data-filter-results="loss"]' ? results : null,
+  };
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    window: { scrollTo() {} },
+    localStorage: { getItem: () => JSON.stringify(backup) },
+    FormData: class {
+      constructor(form) { return Object.entries(form.filters); }
+    },
+  });
+  await import("../src/main.js?loss-costs");
+  const tab = { dataset: { tab: "inventory" } };
+  events.click({ target: { closest: () => tab } });
+
+  const costs = (html) => Array.from(html.matchAll(/data-testid="loss-cost" data-value="([^"]+)"/g), (match) => Number(match[1]));
+  assert.deepEqual(costs(app.innerHTML), [42.57, 170.29]);
+
+  const form = { dataset: { listFilter: "loss" }, filters: { query: "筛选", from: "2026-12-01" } };
+  events.input({ type: "input", target: { closest: () => form } });
+  assert.deepEqual(costs(results.innerHTML), [42.57]);
+});
 
 test("saved 只 records can be corrected one at a time through the entry form", async (t) => {
   const data = sample();

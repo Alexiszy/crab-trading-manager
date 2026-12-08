@@ -4,7 +4,9 @@ export const LOW_STOCK_AT = 10;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CENTS = 100;
-const BACKUP_UNITS = new Set(["只", "斤"]);
+export const JIN = "斤";
+const LEGACY_COUNT = "只";
+const BACKUP_UNITS = new Set([LEGACY_COUNT, JIN]);
 const compareChinese = new Intl.Collator("zh-CN").compare;
 const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
 
@@ -33,6 +35,14 @@ const SAMPLE = {
     { id: "l1", date: "2026-11-23", spec: "公蟹4两", quantity: 4, unit: "斤", note: "运输途中死了" },
   ],
 };
+
+export function isWeighed(row) {
+  return row.unit === JIN;
+}
+
+export function isLegacyCount(row) {
+  return row.unit === LEGACY_COUNT;
+}
 
 export function emptyState() {
   return {
@@ -85,9 +95,8 @@ export function computeInventory(purchases, sales, losses = []) {
   const map = new Map();
   const bump = (row, field) => {
     const spec = text(row.spec);
-    const unit = row.unit;
-    if (!spec || unit !== "斤") return;
-    if (!map.has(spec)) map.set(spec, { spec, unit, purchased: 0, sold: 0, lost: 0 });
+    if (!spec || !isWeighed(row)) return;
+    if (!map.has(spec)) map.set(spec, { spec, unit: JIN, purchased: 0, sold: 0, lost: 0 });
     map.get(spec)[field] += Number(row.quantity) || 0;
   };
   for (const row of purchases) bump(row, "purchased");
@@ -148,9 +157,9 @@ export function computeAccounts(purchases, sales, range = {}, losses = []) {
       supplierTotals: [],
     };
   }
-  const chosenPurchases = purchases.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
-  const chosenSales = sales.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
-  const chosenLosses = losses.filter((row) => row.unit === "斤" && inRange(row.date, from, to));
+  const chosenPurchases = purchases.filter((row) => isWeighed(row) && inRange(row.date, from, to));
+  const chosenSales = sales.filter((row) => isWeighed(row) && inRange(row.date, from, to));
+  const chosenLosses = losses.filter((row) => isWeighed(row) && inRange(row.date, from, to));
   // Average cost uses every purchase of that spec in 斤, including purchases
   // outside the selected dates, so earlier stock still has a cost when it is sold.
   const pools = costPools(purchases);
@@ -224,7 +233,7 @@ export function normalizeState(input) {
 
 function stockOf({ purchases, sales, losses = [] }, name) {
   const total = (rows) => roundQty(rows.reduce(
-    (sum, row) => (row.unit === "斤" && text(row.spec) === name ? sum + (Number(row.quantity) || 0) : sum),
+    (sum, row) => (isWeighed(row) && text(row.spec) === name ? sum + (Number(row.quantity) || 0) : sum),
     0,
   ));
   return roundQty(total(purchases) - total(sales) - total(losses));
@@ -234,8 +243,7 @@ function costPools(purchases) {
   const map = new Map();
   for (const row of purchases) {
     const spec = text(row.spec);
-    const unit = row.unit;
-    if (!spec || unit !== "斤") continue;
+    if (!spec || !isWeighed(row)) continue;
     if (!map.has(spec)) map.set(spec, { quantity: 0, costCents: 0 });
     const pool = map.get(spec);
     pool.quantity = roundQty(pool.quantity + (Number(row.quantity) || 0));
@@ -247,7 +255,7 @@ function costPools(purchases) {
 function allocatedCents(pools, spec, unit, quantity) {
   const name = text(spec);
   const qty = Number(quantity) || 0;
-  if (!name || unit !== "斤" || qty === 0) return 0;
+  if (!name || unit !== JIN || qty === 0) return 0;
   const pool = pools.get(name);
   if (!pool || pool.quantity <= 0) return 0;
   return Math.round((qty * pool.costCents) / pool.quantity);
@@ -456,7 +464,7 @@ export function filterRecords(records, { query, from, to } = {}) {
 
 export function customerStatement(sales, customer, range = {}) {
   const matchingSales = customer
-    ? filterRecords(sales, range).filter((row) => row.customer === customer && row.unit === "斤")
+    ? filterRecords(sales, range).filter((row) => row.customer === customer && isWeighed(row))
     : [];
   const rows = matchingSales.sort((a, b) => a.date.localeCompare(b.date)).map((sale) => ({
     id: sale.id,

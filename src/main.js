@@ -16,6 +16,7 @@ import {
   sampleData,
   stockChange,
   sumMoney,
+  withLossCosts,
 } from "./ledger.js";
 import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
 import { renderApp, renderListResults } from "./view.js";
@@ -99,10 +100,10 @@ function buildModel() {
       break;
     case "inventory":
       model.inventory = computeInventory(state.purchases, state.sales, state.losses);
-      model.losses = filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent).map((row) => ({
-        ...row,
-        cost: allocatedCost(state.purchases, row.spec, row.unit, row.quantity),
-      }));
+      model.losses = withLossCosts(
+        state.purchases,
+        filterRecords(state.losses.filter((row) => row.unit === "斤"), model.filter).sort(byRecent),
+      );
       break;
     case "accounts":
       model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);
@@ -533,8 +534,12 @@ function addSpec(raw) {
   }
   const existed = state.specs.includes(spec);
   if (!existed) {
-    state = { ...state, specs: [...state.specs, spec] };
-    saveState(state);
+    const next = { ...state, specs: [...state.specs, spec] };
+    if (!saveState(next)) {
+      setMessage(`浏览器没能保存，未添加常用规格「${spec}」。`, "bad");
+      return;
+    }
+    state = next;
   }
   const input = app.querySelector('#entry-form [name="spec"]');
   if (input) input.value = spec;
@@ -542,9 +547,12 @@ function addSpec(raw) {
 }
 
 function removeSpec(spec) {
-  rememberForm();
-  state = { ...state, specs: state.specs.filter((item) => item !== spec) };
-  saveState(state);
+  const next = { ...state, specs: state.specs.filter((item) => item !== spec) };
+  if (!saveState(next)) {
+    setMessage(`浏览器没能保存，未删除常用规格「${spec}」。`, "bad");
+    return;
+  }
+  state = next;
   setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
 }
 

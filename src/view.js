@@ -1,4 +1,4 @@
-import { LOW_STOCK_AT, lineTotal } from "./ledger.js";
+import { LOW_STOCK_AT, amountOwed, lineTotal } from "./ledger.js";
 import { formatDate, formatMoney, formatQty, formatMonthDay } from "./format.js";
 
 const TABS = [
@@ -342,9 +342,7 @@ function recordCard(record, kind, flashId, isEditing) {
 }
 
 function paymentBadge(sale) {
-  const total = lineTotal(sale.quantity, sale.unitPrice);
-  const received = Math.min(Math.max(Number(sale.amountReceived) || 0, 0), total);
-  const owed = Math.round((total - received) * 100) / 100;
+  const owed = amountOwed(sale);
   if (owed <= 0) return `<p class="pay pay-done record-pay">已收齐</p>`;
   return `<p class="pay pay-due record-pay">欠 ${formatMoney(owed)}</p>`;
 }

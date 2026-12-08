@@ -3,6 +3,7 @@
 export const LOW_STOCK_AT = 10;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CENTS = 100;
 const BACKUP_UNITS = new Set(["只", "斤"]);
 const compareChinese = new Intl.Collator("zh-CN").compare;
 const LEVEL_ORDER = { negative: 0, low: 1, empty: 2, ok: 3 };
@@ -53,11 +54,23 @@ export function roundQty(value) {
   return Math.round(Number(value) * 1000) / 1000;
 }
 
+export function toCents(value) {
+  return Math.round(Number(value) * CENTS);
+}
+
+export function roundMoney(value) {
+  return toCents(value) / CENTS;
+}
+
+export function sumMoney(values) {
+  return sumCents(values) / CENTS;
+}
+
 export function lineTotal(quantity, unitPrice) {
   const qty = Number(quantity);
   const price = Number(unitPrice);
   if (!Number.isFinite(qty) || !Number.isFinite(price)) return 0;
-  return Math.round(qty * price * 100) / 100;
+  return roundMoney(qty * price);
 }
 
 export function stockLevel(remaining) {
@@ -105,7 +118,7 @@ export function stockChange(before, after, spec) {
 }
 
 export function allocatedCost(purchases, spec, unit, quantity) {
-  return allocatedCents(costPools(purchases), spec, unit, quantity) / 100;
+  return allocatedCents(costPools(purchases), spec, unit, quantity) / CENTS;
 }
 
 export function withLossCosts(purchases, losses) {
@@ -113,7 +126,7 @@ export function withLossCosts(purchases, losses) {
   const pools = costPools(purchases);
   return losses.map((row) => ({
     ...row,
-    cost: allocatedCents(pools, row.spec, row.unit, row.quantity) / 100,
+    cost: allocatedCents(pools, row.spec, row.unit, row.quantity) / CENTS,
   }));
 }
 
@@ -150,11 +163,11 @@ export function computeAccounts(purchases, sales, range = {}, losses = []) {
   const owed = sumMoney(customers.map((row) => row.owed));
   return {
     invalidRange: false,
-    revenue: revenueCents / 100,
-    cogs: cogsCents / 100,
-    loss: lossCents / 100,
-    profit: (revenueCents - cogsCents - lossCents) / 100,
-    purchaseSpending: purchaseCents / 100,
+    revenue: revenueCents / CENTS,
+    cogs: cogsCents / CENTS,
+    loss: lossCents / CENTS,
+    profit: (revenueCents - cogsCents - lossCents) / CENTS,
+    purchaseSpending: purchaseCents / CENTS,
     received,
     owed,
     customers,
@@ -226,7 +239,7 @@ function costPools(purchases) {
     if (!map.has(spec)) map.set(spec, { quantity: 0, costCents: 0 });
     const pool = map.get(spec);
     pool.quantity = roundQty(pool.quantity + (Number(row.quantity) || 0));
-    pool.costCents += Math.round(lineTotal(row.quantity, row.unitPrice) * 100);
+    pool.costCents += toCents(lineTotal(row.quantity, row.unitPrice));
   }
   return map;
 }
@@ -277,29 +290,25 @@ function owedByCustomer(sales) {
     if (!customer) continue;
     if (!map.has(customer)) map.set(customer, { customer, owed: 0, saleCount: 0 });
     const row = map.get(customer);
-    row.owed = Math.round((row.owed + owed) * 100) / 100;
+    row.owed = roundMoney(row.owed + owed);
     row.saleCount += 1;
   }
   return [...map.values()].sort((a, b) => b.owed - a.owed || compareChinese(a.customer, b.customer));
 }
 
-function amountOwed(sale) {
-  return Math.round((lineTotal(sale.quantity, sale.unitPrice) - receivedOf(sale)) * 100) / 100;
+export function amountOwed(sale) {
+  return roundMoney(lineTotal(sale.quantity, sale.unitPrice) - receivedOf(sale));
 }
 
-function receivedOf(sale) {
+export function receivedOf(sale) {
   const total = lineTotal(sale.quantity, sale.unitPrice);
   const received = Number(sale.amountReceived ?? 0);
   if (!Number.isFinite(received) || received <= 0) return 0;
-  return Math.min(Math.round(received * 100) / 100, total);
+  return Math.min(roundMoney(received), total);
 }
 
 function sumCents(values) {
-  return values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
-}
-
-function sumMoney(values) {
-  return sumCents(values) / 100;
+  return values.reduce((sum, value) => sum + toCents(value), 0);
 }
 
 function inRange(date, from, to) {
@@ -327,7 +336,7 @@ function normalizePurchase(row) {
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
   const unitPrice = Number(row.unitPrice);
-  if (!isDate(date) || !supplier || !spec || !BACKUP_UNITS.has(row.unit)) return null;
+  if (!isIsoDate(date) || !supplier || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
   return {
@@ -337,7 +346,7 @@ function normalizePurchase(row) {
     spec,
     quantity: roundQty(quantity),
     unit: row.unit,
-    unitPrice: Math.round(unitPrice * 100) / 100,
+    unitPrice: roundMoney(unitPrice),
   };
 }
 
@@ -348,7 +357,7 @@ function normalizeSale(row) {
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
   const unitPrice = Number(row.unitPrice);
-  if (!isDate(date) || !customer || !spec || !BACKUP_UNITS.has(row.unit)) return null;
+  if (!isIsoDate(date) || !customer || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   if (!Number.isFinite(unitPrice) || unitPrice < 0) return null;
   const rawReceived = row.amountReceived;
@@ -362,8 +371,8 @@ function normalizeSale(row) {
     spec,
     quantity: roundQty(quantity),
     unit: row.unit,
-    unitPrice: Math.round(unitPrice * 100) / 100,
-    amountReceived: Math.min(Math.round(receivedInput * 100) / 100, total),
+    unitPrice: roundMoney(unitPrice),
+    amountReceived: Math.min(roundMoney(receivedInput), total),
   };
 }
 
@@ -372,7 +381,7 @@ function normalizeLoss(row) {
   const date = text(row.date);
   const spec = text(row.spec);
   const quantity = Number(row.quantity);
-  if (!isDate(date) || !spec || !BACKUP_UNITS.has(row.unit)) return null;
+  if (!isIsoDate(date) || !spec || !BACKUP_UNITS.has(row.unit)) return null;
   if (!Number.isFinite(quantity) || quantity <= 0) return null;
   const note = typeof row.note === "string" ? row.note.trim().slice(0, 80) : "";
   return {
@@ -417,7 +426,7 @@ function cleanId(id) {
   return value || crypto.randomUUID();
 }
 
-function isDate(value) {
+export function isIsoDate(value) {
   if (!DATE_RE.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));

@@ -97,6 +97,26 @@ test("failed saved-spec additions and removals leave the list unchanged and show
   assert.deepEqual(JSON.parse(stored).specs, [...original.specs.slice(1), newSpec]);
 });
 
+test("when the browser cannot store a replaced ledger, the new ledger stays on screen with a warning", async (t) => {
+  const events = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: () => null,
+  };
+  mockGlobals(t, {
+    document: { querySelector: () => app },
+    localStorage: {
+      getItem: () => JSON.stringify(emptyState()),
+      setItem() { throw new DOMException("Storage is full", "QuotaExceededError"); },
+    },
+  });
+  await import("../src/main.js?replace-ledger-failure");
+
+  events.click({ target: { closest: (selector) => selector === "#load-sample" ? {} : null } });
+  assert.match(app.innerHTML, /status-bad[^>]*>[^<]*没能存下来/);
+  assert.ok(app.innerHTML.includes("阳澄湖老王"));
+});
+
 test("line total is quantity times unit price, rounded to cents", () => {
   assert.equal(lineTotal(36, 68), 2448);
   assert.equal(lineTotal(10, 240), 2400);

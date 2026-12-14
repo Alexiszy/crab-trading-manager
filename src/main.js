@@ -1,8 +1,7 @@
-import { formatDate, formatMoney, formatQty, quickDateRange, todayISO } from "./format.js";
+import { formatDate, formatMoney, formatQty, matchesQuickDateRange, quickDateRange, todayISO } from "./format.js";
 import {
   allocatedCost,
   computeAccounts,
-  computeInventory,
   customerStatement,
   filterRecords,
   ledgerCsv,
@@ -12,6 +11,8 @@ import {
   isIsoDate,
   isLegacyCount,
   isWeighed,
+  inventorySummary,
+  monthlyStats,
   normalizeState,
   replaceRecord,
   roundMoney,
@@ -88,7 +89,7 @@ function buildModel() {
     ),
   };
 
-  if (model.tab !== "accounts") {
+  if (model.tab !== "accounts" && model.tab !== "stats") {
     model.filter = view.filters[kindForTab(model.tab)] ?? {};
   }
 
@@ -102,11 +103,14 @@ function buildModel() {
       model.saleTotal = sumTotals(model.sales);
       break;
     case "inventory":
-      model.inventory = computeInventory(state.purchases, state.sales, state.losses);
+      model.inventory = inventorySummary(state.purchases, state.sales, state.losses);
       model.losses = withLossCosts(
         state.purchases,
         filterRecords(state.losses.filter(isWeighed), model.filter).sort(byRecent),
       );
+      break;
+    case "stats":
+      model.months = monthlyStats(state.purchases, state.sales, state.losses);
       break;
     case "accounts":
       model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);
@@ -191,6 +195,7 @@ function onClick(event) {
       form.elements.to.value = range.to;
       syncDateDisplay(form.elements.from);
       syncDateDisplay(form.elements.to);
+      syncQuickDates(form);
       updateListFilter(form);
     }
     return;
@@ -258,6 +263,14 @@ function updateListFilter(form) {
   results.innerHTML = renderListResults(buildModel(), kind);
 }
 
+function syncQuickDates(form) {
+  const range = { from: form.elements.from.value, to: form.elements.to.value };
+  const now = new Date();
+  for (const chip of form.querySelectorAll("[data-period]")) {
+    chip.setAttribute("aria-pressed", String(matchesQuickDateRange(chip.dataset.period, range, now)));
+  }
+}
+
 function rememberStatementCustomer() {
   view.statementCustomer = app.querySelector("#statement-customer").value;
 }
@@ -274,7 +287,11 @@ function onField(event) {
     if (file) importBackup(file);
     return;
   }
-  if (event.target.type === "date") syncDateDisplay(event.target);
+  if (event.target.type === "date") {
+    syncDateDisplay(event.target);
+    const form = event.target.form;
+    if (form?.matches("#range-form, [data-list-filter]")) syncQuickDates(form);
+  }
   const filter = event.target.closest?.("[data-list-filter]");
   if (filter) {
     if (!event.isComposing && (event.type === "input" || event.target.type === "date")) updateListFilter(filter);
@@ -294,7 +311,7 @@ function onField(event) {
 }
 
 function setTab(tab) {
-  if (tab !== "purchase" && tab !== "sale" && tab !== "inventory" && tab !== "accounts") return;
+  if (tab !== "purchase" && tab !== "sale" && tab !== "inventory" && tab !== "accounts" && tab !== "stats") return;
   if (tab === view.tab) return;
   view.tab = tab;
   view.dataMessage = "";

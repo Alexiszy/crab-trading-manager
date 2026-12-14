@@ -76,7 +76,7 @@ h3 { font-size: 1.08rem; }
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   padding: 10px 0;
   background: rgba(243, 236, 223, 0.94);
@@ -91,7 +91,7 @@ h3 { font-size: 1.08rem; }
   font-weight: 700;
 }
 
-.tab[aria-pressed="true"], .subtab[aria-pressed="true"] {
+.tab[aria-pressed="true"], .subtab[aria-pressed="true"], .quick-dates button[aria-pressed="true"] {
   background: var(--lacquer);
   border-color: var(--lacquer);
   color: var(--cream);
@@ -191,12 +191,15 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
   display: flex;
   align-items: center;
   min-height: 44px;
+  justify-content: space-between;
+  gap: 4px;
   padding: 4px 8px;
   border: 1px solid #ddcbb6;
   border-radius: 12px;
   background: white;
   font-size: 0.875rem;
 }
+.calendar-icon { width: 16px; height: 16px; flex: none; }
 .date-control:focus-within { outline: 3px solid #a67c3d; outline-offset: 2px; }
 .date-control input {
   position: absolute;
@@ -411,6 +414,23 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
 .stock-nums dd { margin: 0; font-size: 1.25rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .stock-negative .stock-nums .remain dd { color: var(--bad); }
 
+.stock-total, .month-stats {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.month-stats .stock-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.month-stats dd { overflow-wrap: anywhere; }
+.negative-profit { color: var(--bad); }
+
+.profit-chart { overflow-x: auto; margin-top: 12px; }
+.profit-chart svg { display: block; }
+.profit-chart text { fill: currentColor; font-size: 12px; }
+.profit-chart line { stroke: currentColor; }
+.profit-bar { fill: var(--ok); }
+.loss-bar { fill: var(--bad); }
+
 .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 .stat { display: grid; gap: 6px; align-content: start; }
@@ -605,7 +625,6 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
     z-index: 5;
     inset: auto 0 0;
     height: var(--tab-height);
-    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
     padding: 7px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
     border-top: 1px solid #e0d3c2;

@@ -9,6 +9,8 @@ import {
   customerStatement,
   emptyState,
   filterRecords,
+  inventorySummary,
+  monthlyStats,
   ledgerCsv,
   lineTotal,
   normalizeState,
@@ -849,4 +851,72 @@ test("date display agrees with the ledger's date check, so a bad date shows noth
     assert.equal(formatDate(bad), "");
     assert.equal(formatMonthDay(bad), "");
   }
+});
+
+test("monthly stats match accounts, with sales and losses costed in their own months", () => {
+  const spec = "公蟹4两";
+  const weighed = { spec, unit: "斤" };
+  const purchases = [
+    { ...weighed, date: "2026-12-31", quantity: 5, unitPrice: 10 },
+    { ...weighed, date: "2027-01-01", quantity: 15, unitPrice: 30 },
+  ];
+  const sales = [
+    { ...weighed, date: "2027-01-02", quantity: 2, unitPrice: 39.99, amountReceived: 0 },
+    { ...weighed, date: "2027-01-31", quantity: 1.006, unitPrice: 40 },
+  ];
+  const losses = [
+    { ...weighed, date: "2027-02-01", quantity: 1.006 },
+  ];
+
+  const rows = monthlyStats(purchases, sales, losses);
+  assert.deepEqual(rows, [
+    { month: "2027-02", purchased: 0, sold: 0, revenue: 0, cost: 25.15, profit: -25.15 },
+    { month: "2027-01", purchased: 15, sold: 3.006, revenue: 120.22, cost: 75.15, profit: 45.07 },
+    { month: "2026-12", purchased: 5, sold: 0, revenue: 0, cost: 0, profit: 0 },
+  ]);
+  for (const row of rows) {
+    const accounts = computeAccounts(purchases, sales, {
+      from: `${row.month}-01`, to: row.month === "2027-02" ? "2027-02-28" : `${row.month}-31`,
+    }, losses);
+    assert.equal(row.revenue, accounts.revenue);
+    assert.equal(row.profit, accounts.profit);
+  }
+});
+
+test("monthly stats omit legacy costs, quantities and legacy-only months", () => {
+  const weighed = { spec: "公蟹4两", unit: "斤", date: "2026-11-01", quantity: 1, unitPrice: 5 };
+  const legacy = { ...weighed, unit: "只", quantity: 100, unitPrice: 100 };
+  assert.deepEqual(monthlyStats(
+    [weighed, legacy],
+    [{ ...weighed, unitPrice: 8 }, legacy],
+    [legacy, { ...legacy, date: "2026-12-01" }],
+  ), [
+    { month: "2026-11", purchased: 1, sold: 1, revenue: 8, cost: 5, profit: 3 },
+  ]);
+  assert.deepEqual(monthlyStats([], [], []), []);
+});
+
+test("inventory totals subtract losses and flag an oversold spec even with positive total stock", () => {
+  const first = { spec: "公蟹4两", unit: "斤" };
+  const second = { spec: "母蟹3两", unit: "斤" };
+  const legacy = { spec: "旧规格", unit: "只", quantity: 100 };
+  const inventory = inventorySummary(
+    [{ ...first, quantity: 2.125 }, { ...second, quantity: 10 }, legacy],
+    [{ ...first, quantity: 2 }, { ...second, quantity: 3 }, legacy],
+    [{ ...first, quantity: 0.25 }, { ...second, quantity: 1 }, legacy],
+  );
+
+  assert.deepEqual(inventory.rows.map(({ spec, remaining, level }) => ({ spec, remaining, level })), [
+    { spec: first.spec, remaining: -0.125, level: "negative" },
+    { spec: second.spec, remaining: 6, level: "low" },
+  ]);
+  assert.deepEqual(inventory.totals, { purchased: 12.125, sold: 5, lost: 1.25, remaining: 5.875 });
+  assert.equal(inventory.oversold, true);
+  assert.equal(inventory.legacyCount, 3);
+  assert.deepEqual(inventorySummary([legacy], [], []), {
+    rows: [],
+    totals: { purchased: 0, sold: 0, lost: 0, remaining: 0 },
+    oversold: false,
+    legacyCount: 1,
+  });
 });

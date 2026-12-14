@@ -117,6 +117,20 @@ export function computeInventory(purchases, sales, losses = []) {
     });
 }
 
+export function inventorySummary(purchases, sales, losses = []) {
+  const rows = computeInventory(purchases, sales, losses);
+  const totals = Object.fromEntries(["purchased", "sold", "lost", "remaining"].map((field) => [
+    field,
+    roundQty(rows.reduce((sum, row) => sum + row[field], 0)),
+  ]));
+  return {
+    rows,
+    totals,
+    oversold: rows.some((row) => row.level === "negative"),
+    legacyCount: purchases.concat(sales, losses).filter(isLegacyCount).length,
+  };
+}
+
 /** Stock of `spec` in 斤 before and after a change. `warn` means the change leaves it below zero and lower than before. */
 export function stockChange(before, after, spec) {
   const name = text(spec);
@@ -183,6 +197,43 @@ export function computeAccounts(purchases, sales, range = {}, losses = []) {
     customerTotals: totalsByCustomer(chosenSales),
     supplierTotals: totalsBySupplier(chosenPurchases),
   };
+}
+
+export function monthlyStats(purchases, sales, losses = []) {
+  const pools = costPools(purchases);
+  const months = new Map();
+
+  function collect(records, add) {
+    for (const row of records) {
+      if (!isWeighed(row) || !isIsoDate(row.date)) continue;
+      const month = row.date.slice(0, 7);
+      if (!months.has(month)) {
+        months.set(month, { month, purchased: 0, sold: 0, revenueCents: 0, costCents: 0 });
+      }
+      add(months.get(month), row);
+    }
+  }
+
+  collect(purchases, (month, row) => { month.purchased += Number(row.quantity) || 0; });
+  collect(sales, (month, row) => {
+    month.sold += Number(row.quantity) || 0;
+    month.revenueCents += toCents(lineTotal(row.quantity, row.unitPrice));
+    month.costCents += allocatedCents(pools, row.spec, row.unit, row.quantity);
+  });
+  collect(losses, (month, row) => {
+    month.costCents += allocatedCents(pools, row.spec, row.unit, row.quantity);
+  });
+
+  return [...months.values()]
+    .sort((a, b) => b.month.localeCompare(a.month))
+    .map(({ month, purchased, sold, revenueCents, costCents }) => ({
+      month,
+      purchased: roundQty(purchased),
+      sold: roundQty(sold),
+      revenue: revenueCents / CENTS,
+      cost: costCents / CENTS,
+      profit: (revenueCents - costCents) / CENTS,
+    }));
 }
 
 export function normalizeState(input) {

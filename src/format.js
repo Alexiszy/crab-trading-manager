@@ -40,3 +40,8 @@ export function quickDateRange(period, now = new Date()) {
     to: todayISO(new Date(year, month + 1, 0)),
   };
 }
+
+export function matchesQuickDateRange(period, { from = "", to = "" }, now) {
+  const range = quickDateRange(period, now);
+  return from === range.from && to === range.to;
+}

@@ -1,11 +1,12 @@
-import { LOW_STOCK_AT, amountOwed, isLegacyCount, lineTotal } from "./ledger.js";
-import { formatDate, formatMoney, formatQty, formatMonthDay } from "./format.js";
+import { LOW_STOCK_AT, amountOwed, isLegacyCount, lineTotal, parseIsoDate } from "./ledger.js";
+import { formatDate, formatMoney, formatQty, formatMonthDay, matchesQuickDateRange } from "./format.js";
 
 const TABS = [
   { id: "purchase", label: "进货" },
   { id: "sale", label: "卖货" },
   { id: "inventory", label: "库存" },
   { id: "accounts", label: "账目" },
+  { id: "stats", label: "统计" },
 ];
 
 const LEVEL_TEXT = {
@@ -25,7 +26,7 @@ export function renderApp(model) {
             <h1>螃蟹交易管理</h1>
           </div>
         </div>
-        <p class="local-note">数据只存在这台手机上，记得常导出备份。<br>上次备份：${model.lastBackup ? formatMonthDay(model.lastBackup) : "还没备份"} <a class="data-link" href="#data-section">数据/备份</a></p>
+        <p class="local-note">数据只存在这台手机上，记得常导出备份。<br>上次备份：${model.lastBackup ? formatDate(model.lastBackup) : "还没备份"} <a class="data-link" href="#data-section">数据/备份</a></p>
       </header>
       <nav class="tabs" aria-label="账本分页">
         ${TABS.map((tab) => `
@@ -106,6 +107,8 @@ function panel(model) {
       return inventoryPanel(model);
     case "accounts":
       return accountsPanel(model);
+    case "stats":
+      return statsPanel(model.months);
     default: {
       const unknown = model.tab;
       throw new Error(`未知分页: ${unknown}`);
@@ -274,17 +277,23 @@ function dateField(label, name, value = "", required = false) {
   return `<label class="date-field">${label}
     <span class="date-control">
       <span data-date-display aria-hidden="true">${esc(formatDate(value) || "选日期")}</span>
+      <svg class="calendar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="16" rx="2"/>
+        <path d="M7 3v4m10-4v4M3 10h18"/>
+      </svg>
       <input type="date" name="${name}" value="${esc(value)}"${required ? " required" : ""}>
     </span>
   </label>`;
 }
 
-function quickDates() {
+function quickDates(range) {
+  const now = new Date();
+  const periods = [["this-month", "本月"], ["last-month", "上月"], ["all", "全部"]];
   return `
     <div class="quick-dates" role="group" aria-label="快捷日期">
-      <button type="button" class="secondary" data-period="this-month">本月</button>
-      <button type="button" class="secondary" data-period="last-month">上月</button>
-      <button type="button" class="secondary" data-period="all">全部</button>
+      ${periods.map(([period, label]) => `
+        <button type="button" class="secondary" data-period="${period}" aria-pressed="${matchesQuickDateRange(period, range, now)}">${label}</button>
+      `).join("")}
     </div>
   `;
 }
@@ -306,7 +315,7 @@ function listFilter(kind, { query = "", from = "", to = "" } = {}) {
       <label>搜索
         <input type="search" name="query" value="${esc(query)}" placeholder="名字、规格或备注">
       </label>
-      ${quickDates()}
+      ${quickDates({ from, to })}
       <div class="filter-dates">
         ${dateField("从", "from", from)}
         ${dateField("到", "to", to)}
@@ -436,29 +445,30 @@ function lossCard(loss, flashId, isEditing) {
   `;
 }
 
+function stockNumbers(row) {
+  return `
+    <dl class="stock-nums">
+      <div><dt>进货</dt><dd>${formatQty(row.purchased)}</dd></div>
+      <div><dt>卖出</dt><dd>${formatQty(row.sold)}</dd></div>
+      <div><dt>损耗</dt><dd>${formatQty(row.lost)}</dd></div>
+      <div class="remain"><dt>剩余</dt><dd>${formatQty(row.remaining)}</dd></div>
+    </dl>
+  `;
+}
+
 function stockSection(model) {
-  const rows = model.inventory;
-  if (rows.length === 0) {
-    return `
-      <section class="card">
-        <h2>当前库存</h2>
-        <div class="empty">
-          <p>还没有进出记录，库存是空的。</p>
-          <p>先去「进货」记一笔。卖出或损耗之后，这里会用进货减去卖货，再减去损耗。</p>
-        </div>
-      </section>
-    `;
-  }
+  const { rows, totals, oversold, legacyCount } = model.inventory;
   const negative = rows.filter((row) => row.level === "negative").length;
   const low = rows.filter((row) => row.level === "low").length;
-  const summary = negative || low
-    ? `共 ${rows.length} 种。其中 ${negative} 种已经超卖，${low} 种库存偏低。`
-    : `共 ${rows.length} 种，都在正常范围。`;
   return `
     <section class="card">
       <h2>当前库存</h2>
-      <p class="hint">按规格计算：进货减去卖货，再减去损耗，单位为斤。剩余不超过 ${LOW_STOCK_AT} 会标成偏低，卖超了会标成已超卖。</p>
-      <p class="summary" data-testid="inventory-summary">${summary}</p>
+      <p class="hint">单位为斤。剩余 = 进货 − 卖出 − 损耗。剩余不超过 ${LOW_STOCK_AT} 斤时标为偏低。</p>
+      ${legacyCount ? `<p class="hint">有 ${legacyCount} 笔旧记录未计入库存。<a href="#legacy-heading">待补录斤数</a></p>` : ""}
+      ${oversold ? '<p class="hint warn">卖出和损耗超过进货，可能漏记了进货。</p>' : ""}
+      <p class="summary" data-testid="inventory-summary">${rows.length
+        ? `共 ${rows.length} 种，${negative} 种超卖，${low} 种偏低。`
+        : "还没有按斤记的库存记录。"}</p>
       <div class="stock-grid">
         ${rows.map((row) => `
           <article class="stock stock-${row.level}" data-testid="stock-row" data-spec="${esc(row.spec)}" data-unit="${esc(row.unit)}" data-remaining="${row.remaining}" data-lost="${row.lost}">
@@ -466,15 +476,63 @@ function stockSection(model) {
               <h3>${esc(row.spec)}</h3>
               <span class="badge">${LEVEL_TEXT[row.level]}</span>
             </div>
-            <dl class="stock-nums">
-              <div><dt>进货</dt><dd>${formatQty(row.purchased)}</dd></div>
-              <div><dt>卖出</dt><dd>${formatQty(row.sold)}</dd></div>
-              <div><dt>损耗</dt><dd>${formatQty(row.lost)}</dd></div>
-              <div class="remain"><dt>剩余</dt><dd>${formatQty(row.remaining)}</dd></div>
-            </dl>
+            ${stockNumbers(row)}
           </article>
         `).join("")}
       </div>
+      <div class="stock stock-total${totals.remaining < 0 ? " stock-negative" : ""}" data-testid="stock-total">
+        <h3>合计</h3>
+        ${stockNumbers(totals)}
+      </div>
+    </section>
+  `;
+}
+
+function profitChart(months) {
+  const highest = months.reduce((max, row) => Math.max(max, row.profit), 0);
+  const lowest = months.reduce((min, row) => Math.min(min, row.profit), 0);
+  const scale = 104 / (highest - lowest || 1);
+  const zero = highest || lowest ? 12 + highest * scale : 64;
+  const width = 28 + months.length * 84;
+  return `
+    <div class="profit-chart" tabindex="0" role="region" aria-label="月利润图">
+      <svg width="${width}" height="146" viewBox="0 0 ${width} 146" role="img" aria-label="月利润，亏损显示在零线下方">
+        <text x="6" y="${zero}" dominant-baseline="middle">0</text>
+        <line x1="22" x2="${width}" y1="${zero}" y2="${zero}"/>
+        ${months.map(({ month, profit }, index) => {
+          const center = 64 + index * 84;
+          const height = Math.abs(profit) * scale;
+          return `
+            <rect class="${profit < 0 ? "loss-bar" : "profit-bar"}" x="${center - 17}" y="${profit < 0 ? zero : zero - height}" width="34" height="${height}"/>
+            <text x="${center}" y="138" text-anchor="middle">${month}</text>
+          `;
+        }).join("")}
+      </svg>
+    </div>
+  `;
+}
+
+function statsPanel(months) {
+  return `
+    <section class="card">
+      <h2>月度统计</h2>
+      <p class="hint">只统计按斤记的记录。成本按各规格全部进货的加权平均价计算，卖出和损耗都计入发生月份，与账目口径相同。</p>
+      ${months.length ? profitChart(months) : '<p class="summary">还没有按斤记的记录。</p>'}
+      ${months.map((row) => {
+        const { year, month } = parseIsoDate(`${row.month}-01`);
+        return `
+          <article class="month-stats">
+            <h3>${year}年${month}月</h3>
+            <dl class="stock-nums">
+              <div><dt>进货（斤）</dt><dd>${formatQty(row.purchased)}</dd></div>
+              <div><dt>卖出（斤）</dt><dd>${formatQty(row.sold)}</dd></div>
+              <div><dt>销售额</dt><dd>${formatMoney(row.revenue)}</dd></div>
+              <div><dt>成本</dt><dd>${formatMoney(row.cost)}</dd></div>
+              <div><dt>利润</dt><dd class="${row.profit < 0 ? "negative-profit" : ""}">${formatMoney(row.profit)}</dd></div>
+            </dl>
+          </article>
+        `;
+      }).join("")}
     </section>
   `;
 }
@@ -500,7 +558,7 @@ function accountsPanel(model) {
             </select>
           </label>
         ` : ""}
-        ${quickDates()}
+        ${quickDates(model.range)}
         ${dateField("从", "from", model.range.from)}
         ${dateField("到", "to", model.range.to)}
         <button type="submit" class="primary">${statement ? "查看对账单" : "按这段看"}</button>

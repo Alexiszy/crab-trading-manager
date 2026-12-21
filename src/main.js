@@ -386,6 +386,24 @@ function saveLoss(record) {
   commitRecords("losses", next, record, wasEditing ? "已保存修改。" : "已记下这笔损耗。");
 }
 
+/** The only writer of `state`. Returns false when the browser could not store it. */
+function commitState(next, { keepOnFailure = true } = {}) {
+  const saved = saveState(next);
+  if (saved || keepOnFailure) state = next;
+  return saved;
+}
+
+function replaceLedger(next) {
+  const saved = commitState(next);
+  view.editing = null;
+  view.form = null;
+  view.range = { from: "", to: "" };
+  view.filters = {};
+  view.statementCustomer = "";
+  view.flashId = null;
+  return saved;
+}
+
 function commitRecords(key, next, record, message) {
   const customers = record.customer && !state.customers.includes(record.customer)
     ? [...state.customers, record.customer]
@@ -393,14 +411,13 @@ function commitRecords(key, next, record, message) {
   const suppliers = record.supplier && !state.suppliers.includes(record.supplier)
     ? [...state.suppliers, record.supplier]
     : state.suppliers;
-  state = {
+  const saved = commitState({
     ...state,
     [key]: next,
     specs: state.specs.includes(record.spec) ? state.specs : [...state.specs, record.spec],
     customers,
     suppliers,
-  };
-  const saved = saveState(state);
+  });
   view.editing = null;
   view.form = null;
   view.flashId = record.id;
@@ -427,10 +444,9 @@ function removeRecord(kind, id) {
   const question = `删除 ${formatDate(record.date)} ${head}（${detail}）？${note ? `\n${note}` : ""}`;
   if (!confirm(question)) return;
   const key = listKey(kind);
-  state = { ...state, [key]: state[key].filter((row) => row.id !== id) };
+  const saved = commitState({ ...state, [key]: state[key].filter((row) => row.id !== id) });
   const deletingEditedRecord = view.editing?.id === id;
   if (deletingEditedRecord) view.editing = null;
-  const saved = saveState(state);
   view.flashId = null;
   setMessage(
     saved ? "已删除。库存和账目已经重算。" : "页面上已删除，但浏览器没能存下来。先别刷新。",
@@ -456,14 +472,7 @@ function startEdit(type, id) {
 
 function loadSample() {
   if (hasLedgerRecords() && !confirm("看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？")) return;
-  state = sampleData();
-  const saved = saveState(state);
-  view.editing = null;
-  view.form = null;
-  view.range = { from: "", to: "" };
-  view.filters = {};
-  view.statementCustomer = "";
-  view.flashId = null;
+  const saved = replaceLedger(sampleData());
   setDataMessage(
     saved ? "已填入示例账。里面有进货、卖货、一笔损耗，还有客户和供货人。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
     saved ? "good" : "bad",
@@ -478,14 +487,7 @@ function clearAll() {
   }
   if (!confirmsClear(prompt("清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。"))) return;
   const specs = state.specs.length ? state.specs : emptyState().specs;
-  state = { ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers };
-  const saved = saveState(state);
-  view.editing = null;
-  view.form = null;
-  view.range = { from: "", to: "" };
-  view.filters = {};
-  view.statementCustomer = "";
-  view.flashId = null;
+  const saved = replaceLedger({ ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers });
   setDataMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
 }
 
@@ -533,14 +535,7 @@ async function importBackup(file) {
     return;
   }
   if (hasLedgerRecords() && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
-  state = result.data;
-  const saved = saveState(state);
-  view.editing = null;
-  view.form = null;
-  view.range = { from: "", to: "" };
-  view.filters = {};
-  view.statementCustomer = "";
-  view.flashId = null;
+  const saved = replaceLedger(result.data);
   const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
   setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
 }
@@ -554,12 +549,10 @@ function addSpec(raw) {
   }
   const existed = state.specs.includes(spec);
   if (!existed) {
-    const next = { ...state, specs: [...state.specs, spec] };
-    if (!saveState(next)) {
+    if (!commitState({ ...state, specs: [...state.specs, spec] }, { keepOnFailure: false })) {
       setMessage(`浏览器没能保存，未添加常用规格「${spec}」。`, "bad");
       return;
     }
-    state = next;
   }
   const input = app.querySelector('#entry-form [name="spec"]');
   if (input) input.value = spec;
@@ -567,12 +560,10 @@ function addSpec(raw) {
 }
 
 function removeSpec(spec) {
-  const next = { ...state, specs: state.specs.filter((item) => item !== spec) };
-  if (!saveState(next)) {
+  if (!commitState({ ...state, specs: state.specs.filter((item) => item !== spec) }, { keepOnFailure: false })) {
     setMessage(`浏览器没能保存，未删除常用规格「${spec}」。`, "bad");
     return;
   }
-  state = next;
   setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
 }
 

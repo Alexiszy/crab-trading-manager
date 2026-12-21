@@ -27,13 +27,24 @@ const dateSplit = {
   message: "Parse YYYY-MM-DD dates with parseIsoDate() from src/ledger.js.",
 };
 
-const ledgerRules = [
+const outsideLedgerRules = [
   dateSplit,
   ...moneyRounding,
   ...unitLiteral,
   {
     selector: "Literal[regex.pattern='^\\\\d{4}-\\\\d{2}-\\\\d{2}$']",
     message: "Check dates with isIsoDate() from src/ledger.js.",
+  },
+];
+
+const stateWriters = [
+  {
+    selector: ":not(FunctionDeclaration[id.name='commitState']) > BlockStatement CallExpression[callee.name='saveState']",
+    message: "Persist and swap state only through commitState() in src/main.js.",
+  },
+  {
+    selector: ":not(FunctionDeclaration[id.name='commitState']) > BlockStatement AssignmentExpression[left.name='state']",
+    message: "Persist and swap state only through commitState() in src/main.js.",
   },
 ];
 
@@ -45,7 +56,11 @@ export default [
   },
   {
     files: ["src/**/*.js"],
-    rules: { "no-restricted-syntax": ["error", ...ledgerRules] },
+    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules] },
+  },
+  {
+    files: ["src/main.js"],
+    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters] },
   },
   {
     files: ["src/ledger.js"],

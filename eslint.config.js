@@ -54,7 +54,7 @@ const displayParsing = {
 };
 
 export default [
-  { ignores: ["dist/"] },
+  { ignores: ["dist/", "release/"] },
   js.configs.recommended,
   {
     languageOptions: { globals: { ...globals.browser, ...globals.node } },

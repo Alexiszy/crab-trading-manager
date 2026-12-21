@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatDate, formatMonthDay, quickDateRange } from "../src/format.js";
+import { formatDate, formatMonth, formatMonthDay, quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
   allocatedCost,
@@ -939,4 +939,9 @@ test("inventory totals subtract losses and flag an oversold spec even with posit
     oversold: false,
     legacyCount: 1,
   });
+});
+
+test("month labels read as a Chinese year and month, and a bad month shows nothing", () => {
+  assert.equal(formatMonth("2026-11"), "2026年11月");
+  for (const bad of ["", undefined, "2026-13", "2026-1", "2026-11-01"]) assert.equal(formatMonth(bad), "");
 });

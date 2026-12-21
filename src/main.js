@@ -485,7 +485,26 @@ function clearAll() {
     setDataMessage("现在本来就是空的。", "info");
     return;
   }
-  if (!confirmsClear(prompt("清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。"))) return;
+  const dialog = document.querySelector("#clear-dialog");
+  const input = dialog.querySelector("#clear-input");
+  const error = dialog.querySelector("#clear-error");
+  input.value = "";
+  error.textContent = "";
+  dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
+  dialog.querySelector("form").onsubmit = (event) => {
+    event.preventDefault();
+    if (!confirmsClear(input.value)) {
+      error.textContent = "没有清空。请输入「清空」两个字再确认。";
+      input.focus();
+      return;
+    }
+    dialog.close();
+    clearLedger();
+  };
+  dialog.showModal();
+}
+
+function clearLedger() {
   const specs = state.specs.length ? state.specs : emptyState().specs;
   const saved = replaceLedger({ ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers });
   setDataMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });

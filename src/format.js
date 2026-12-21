@@ -26,6 +26,11 @@ export function formatDate(iso) {
   return date ? `${date.year}年${date.month}月${date.day}日` : "";
 }
 
+export function formatMonth(month) {
+  const date = parseIsoDate(`${month}-01`);
+  return date ? `${date.year}年${date.month}月` : "";
+}
+
 export function formatMonthDay(iso) {
   const date = parseIsoDate(iso);
   return date ? `${date.month}月${date.day}日` : "";

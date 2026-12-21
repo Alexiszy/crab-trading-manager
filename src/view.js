@@ -1,5 +1,5 @@
-import { LOW_STOCK_AT, amountOwed, isLegacyCount, lineTotal, parseIsoDate } from "./ledger.js";
-import { formatDate, formatMoney, formatQty, formatMonthDay, matchesQuickDateRange } from "./format.js";
+import { LOW_STOCK_AT, amountOwed, isLegacyCount, lineTotal } from "./ledger.js";
+import { formatDate, formatMoney, formatQty, formatMonthDay, formatMonth, matchesQuickDateRange } from "./format.js";
 
 const TABS = [
   { id: "purchase", label: "进货" },
@@ -519,10 +519,9 @@ function statsPanel(months) {
       <p class="hint">只统计按斤记的记录。成本按各规格全部进货的加权平均价计算，卖出和损耗都计入发生月份，与账目口径相同。</p>
       ${months.length ? profitChart(months) : '<p class="summary">还没有按斤记的记录。</p>'}
       ${months.map((row) => {
-        const { year, month } = parseIsoDate(`${row.month}-01`);
         return `
           <article class="month-stats">
-            <h3>${year}年${month}月</h3>
+            <h3>${formatMonth(row.month)}</h3>
             <dl class="stock-nums">
               <div><dt>进货（斤）</dt><dd>${formatQty(row.purchased)}</dd></div>
               <div><dt>卖出（斤）</dt><dd>${formatQty(row.sold)}</dd></div>

@@ -48,6 +48,11 @@ const stateWriters = [
   },
 ];
 
+const displayParsing = {
+  selector: "ImportSpecifier[imported.name=/^(parseIsoDate|isIsoDate)$/]",
+  message: "Format dates with formatDate(), formatMonth(), or formatMonthDay() from src/format.js instead of parsing them here.",
+};
+
 export default [
   { ignores: ["dist/"] },
   js.configs.recommended,
@@ -61,6 +66,10 @@ export default [
   {
     files: ["src/main.js"],
     rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters] },
+  },
+  {
+    files: ["src/view.js"],
+    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, displayParsing] },
   },
   {
     files: ["src/ledger.js"],

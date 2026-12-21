@@ -8,8 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "lint": "eslint .",
-    "pretest": "eslint .",
-    "test": "node --test tests/ledger.test.js"
+    "pretest": "node scripts/check-test-script.mjs && eslint .",
+    "test": "node --test"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

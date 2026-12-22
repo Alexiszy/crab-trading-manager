@@ -39,6 +39,10 @@ const outsideLedgerRules = [
 
 const stateWriters = [
   {
+    selector: "Program > :not(FunctionDeclaration) :matches(CallExpression[callee.name='saveState'], AssignmentExpression[left.name='state'])",
+    message: "Persist and swap state only through commitState() in src/main.js.",
+  },
+  {
     selector: ":not(FunctionDeclaration[id.name='commitState']) > BlockStatement CallExpression[callee.name='saveState']",
     message: "Persist and swap state only through commitState() in src/main.js.",
   },
@@ -53,6 +57,20 @@ const displayParsing = {
   message: "Format dates with formatDate(), formatMonth(), or formatMonthDay() from src/format.js instead of parsing them here.",
 };
 
+const jsxUses = {
+  create(context) {
+    return {
+      JSXOpeningElement(node) {
+        let name = node.name;
+        while (name.type === "JSXMemberExpression") name = name.object;
+        if (name !== node.name || /^[A-Z_$]/.test(name.name)) {
+          context.sourceCode.markVariableAsUsed(name.name, node);
+        }
+      },
+    };
+  },
+};
+
 export default [
   { ignores: ["dist/", "release/"] },
   js.configs.recommended,
@@ -60,16 +78,18 @@ export default [
     languageOptions: { globals: { ...globals.browser, ...globals.node } },
   },
   {
-    files: ["src/**/*.js"],
-    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules] },
+    files: ["**/*.jsx"],
+    languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+    plugins: { local: { rules: { "jsx-uses-vars": jsxUses } } },
+    rules: { "local/jsx-uses-vars": "error" },
   },
   {
-    files: ["src/main.js"],
+    files: ["src/**/*.{js,jsx}"],
     rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters] },
   },
   {
-    files: ["src/view.js"],
-    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, displayParsing] },
+    files: ["src/**/*.jsx", "src/view.js", "src/components/**/*.js"],
+    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters, displayParsing] },
   },
   {
     files: ["src/ledger.js"],

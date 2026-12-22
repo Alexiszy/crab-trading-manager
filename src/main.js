@@ -1,4 +1,4 @@
-import { formatDate, formatMoney, formatQty, matchesQuickDateRange, quickDateRange, todayISO } from "./format.js";
+import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
 import {
   allocatedCost,
   computeAccounts,
@@ -23,9 +23,13 @@ import {
   withLossCosts,
 } from "./ledger.js";
 import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
-import { renderApp, renderListResults } from "./view.js";
 
-const app = document.querySelector("#app");
+let notify = () => {};
+
+export function mount(render) {
+  notify = render;
+  refresh();
+}
 
 const view = {
   tab: "purchase",
@@ -35,6 +39,8 @@ const view = {
   range: { from: "", to: "" },
   filters: {},
   statementCustomer: "",
+  statementDraft: "",
+  ledgerRevision: 0,
   message: "",
   messageTone: "info",
   flashId: null,
@@ -42,12 +48,6 @@ const view = {
 };
 
 let state = boot();
-
-app.addEventListener("click", onClick);
-app.addEventListener("submit", onSubmit);
-app.addEventListener("input", onField);
-app.addEventListener("change", onField);
-render();
 
 function boot() {
   const raw = loadRaw();
@@ -69,6 +69,10 @@ function buildModel() {
   }));
   const model = {
     tab: view.tab,
+    ledgerRevision: view.ledgerRevision,
+    error: view.error,
+    clear: view.clear,
+    specDraft: view.specDraft ?? "",
     accountsView: view.accountsView,
     editing: view.editing,
     specs: state.specs,
@@ -90,6 +94,9 @@ function buildModel() {
   };
 
   if (model.tab !== "accounts" && model.tab !== "stats") {
+    view.form ??= view.editing ? valuesFromRecord(view.editing) : defaultValues();
+    model.form = view.form;
+    model.preview = preview(model.form);
     model.filter = view.filters[kindForTab(model.tab)] ?? {};
   }
 
@@ -115,6 +122,7 @@ function buildModel() {
     case "accounts":
       model.accounts = computeAccounts(state.purchases, state.sales, model.range, state.losses);
       if (model.accountsView === "statement") {
+        model.statementDraft = view.statementDraft;
         model.statementCustomer = state.customers.includes(view.statementCustomer) ? view.statementCustomer : "";
         model.statement = customerStatement(state.sales, model.statementCustomer, model.range);
       }
@@ -128,186 +136,52 @@ function buildModel() {
   return model;
 }
 
-function render() {
-  app.innerHTML = renderApp(buildModel());
-  restoreForm();
-  if (!view.flashId) return;
-  const row = app.querySelector(`[data-id="${cssEscape(view.flashId)}"]`);
-  row?.scrollIntoView({ block: "nearest" });
+function refresh() {
+  notify(buildModel());
 }
 
-function onClick(event) {
-  const tab = event.target.closest("[data-tab]");
-  if (tab) {
-    setTab(tab.dataset.tab);
-    return;
-  }
-  const accountsView = event.target.closest("[data-accounts]");
-  if (accountsView) {
-    const next = accountsView.dataset.accounts;
-    if (next !== "profit" && next !== "customers" && next !== "suppliers" && next !== "statement") return;
-    if (next === view.accountsView) return;
-    if (view.accountsView === "statement") rememberStatementCustomer();
-    view.accountsView = next;
-    view.message = "";
-    render();
-    window.scrollTo(0, 0);
-    return;
-  }
-  if (event.target.closest("#load-sample")) {
-    loadSample();
-    return;
-  }
-  if (event.target.closest("#export-backup")) {
-    exportBackup();
-    return;
-  }
-  const csv = event.target.closest("[data-csv]");
-  if (csv) {
-    const kind = csv.dataset.csv;
-    const filter = view.tab === "accounts" ? view.range : view.filters[kind];
-    const key = listKey(kind);
-    const legacyMatches = new Set(filterRecords(state[key].filter(isLegacyCount), view.filters.legacy));
-    const records = state[key].filter((row) => isWeighed(row) || legacyMatches.has(row));
-    download(ledgerCsv({ ...state, [key]: records }, kind, filter), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
-    return;
-  }
-  if (event.target.closest("#clear-all")) {
-    clearAll();
-    return;
-  }
-  if (event.target.closest("#cancel-edit")) {
-    view.editing = null;
-    view.form = null;
-    setMessage("已取消修改。", "info", { keepForm: false });
-    return;
-  }
-  const period = event.target.closest("[data-period]");
-  if (period) {
-    const range = quickDateRange(period.dataset.period);
-    const form = period.form;
-    if (form.id === "range-form") {
-      if (view.accountsView === "statement") rememberStatementCustomer();
-      view.range = range;
-      setMessage("", "info");
-    } else {
-      form.elements.from.value = range.from;
-      form.elements.to.value = range.to;
-      syncDateDisplay(form.elements.from);
-      syncDateDisplay(form.elements.to);
-      syncQuickDates(form);
-      updateListFilter(form);
-    }
-    return;
-  }
-  const fill = event.target.closest("[data-fill-spec]");
-  if (fill) {
-    fillField("spec", fill.dataset.fillSpec);
-    return;
-  }
-  const fillSupplier = event.target.closest("[data-fill-supplier]");
-  if (fillSupplier) {
-    fillField("supplier", fillSupplier.dataset.fillSupplier);
-    return;
-  }
-  const fillCustomer = event.target.closest("[data-fill-customer]");
-  if (fillCustomer) {
-    fillField("customer", fillCustomer.dataset.fillCustomer);
-    return;
-  }
-  const removeSpecButton = event.target.closest("[data-remove-spec]");
-  if (removeSpecButton) {
-    removeSpec(removeSpecButton.dataset.removeSpec);
-    return;
-  }
-  const edit = event.target.closest("[data-edit]");
-  if (edit) {
-    startEdit(edit.dataset.edit, edit.dataset.id);
-    return;
-  }
-  const del = event.target.closest("[data-delete]");
-  if (del) removeRecord(del.dataset.delete, del.dataset.id);
+function setAccountsView(next) {
+  if (view.accountsView === "statement") view.statementCustomer = view.statementDraft;
+  view.accountsView = next;
+  view.message = "";
+  refresh();
 }
 
-function onSubmit(event) {
-  const form = event.target;
-  if (!(form instanceof HTMLFormElement)) return;
-  if (form.id === "range-form") {
-    event.preventDefault();
-    const data = new FormData(form);
-    if (view.accountsView === "statement") rememberStatementCustomer();
-    view.range = { from: String(data.get("from") || ""), to: String(data.get("to") || "") };
-    view.message = "";
-    render();
-    if (event.submitter?.id === "print-statement" && app.querySelector(".statement")) window.print();
-    return;
-  }
-  if (form.id === "spec-form") {
-    event.preventDefault();
-    addSpec(String(new FormData(form).get("spec") || ""));
-    return;
-  }
-  if (form.id === "entry-form") {
-    event.preventDefault();
-    saveEntry(new FormData(form));
-    return;
-  }
-  if (form.matches("[data-list-filter]")) event.preventDefault();
+function exportCsv(kind) {
+  const filter = view.tab === "accounts" ? view.range : view.filters[kind];
+  const key = listKey(kind);
+  const legacyMatches = new Set(filterRecords(state[key].filter(isLegacyCount), view.filters.legacy));
+  const records = state[key].filter((row) => isWeighed(row) || legacyMatches.has(row));
+  download(ledgerCsv({ ...state, [key]: records }, kind, filter), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
 }
 
-function updateListFilter(form) {
-  const kind = form.dataset.listFilter;
-  view.filters[kind] = Object.fromEntries(new FormData(form));
+function filterList(kind, changes) {
+  view.filters[kind] = { ...view.filters[kind], ...changes };
   view.flashId = null;
-  const results = app.querySelector(`[data-filter-results="${kind}"]`);
-  results.innerHTML = renderListResults(buildModel(), kind);
+  refresh();
 }
 
-function syncQuickDates(form) {
-  const range = { from: form.elements.from.value, to: form.elements.to.value };
-  const now = new Date();
-  for (const chip of form.querySelectorAll("[data-period]")) {
-    chip.setAttribute("aria-pressed", String(matchesQuickDateRange(chip.dataset.period, range, now)));
-  }
+function selectCustomer(customer) {
+  view.statementDraft = customer;
+  refresh();
 }
 
-function rememberStatementCustomer() {
-  view.statementCustomer = app.querySelector("#statement-customer").value;
+function setRange(range, customer) {
+  view.range = range;
+  if (customer !== undefined) view.statementCustomer = customer;
+  setMessage("");
 }
 
-function syncDateDisplay(input) {
-  const display = input.parentElement?.querySelector("[data-date-display]");
-  if (display) display.textContent = formatDate(input.value) || "选日期";
+function cancelEdit() {
+  view.editing = null;
+  setMessage("已取消修改。", "info", { keepForm: false });
 }
 
-function onField(event) {
-  if (event.target.id === "import-file") {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (file) importBackup(file);
-    return;
-  }
-  if (event.target.type === "date") {
-    syncDateDisplay(event.target);
-    const form = event.target.form;
-    if (form?.matches("#range-form, [data-list-filter]")) syncQuickDates(form);
-  }
-  const filter = event.target.closest?.("[data-list-filter]");
-  if (filter) {
-    if (!event.isComposing && (event.type === "input" || event.target.type === "date")) updateListFilter(filter);
-    return;
-  }
-  const form = event.target.closest?.("#entry-form");
-  if (!form) return;
-  if (event.type === "change" && event.target.name === "payment" && event.target.value === "unpaid") {
-    const amount = form.elements.amountReceived;
-    if (amount) {
-      amount.readOnly = false;
-      amount.value = "";
-    }
-  }
-  clearFormError();
-  updatePreview();
+function changeField(name, value) {
+  view.form = { ...view.form, [name]: value };
+  if (name === "payment" && value === "unpaid") view.form.amountReceived = "";
+  view.error = "";
+  refresh();
 }
 
 function setTab(tab) {
@@ -315,20 +189,21 @@ function setTab(tab) {
   if (tab === view.tab) return;
   view.tab = tab;
   view.dataMessage = "";
+  view.error = "";
   view.form = null;
   view.flashId = null;
   if (view.editing && tabForEditing(view.editing.type) !== tab) view.editing = null;
   view.message = "";
-  render();
-  window.scrollTo(0, 0);
+  refresh();
 }
 
-function saveEntry(formData) {
-  const data = Object.fromEntries(formData.entries());
+function saveEntry() {
+  const data = view.form;
   const kind = kindForTab(view.tab);
   const error = validate(kind, data);
   if (error) {
-    showFormError(error);
+    view.error = error;
+    refresh();
     return;
   }
   const record = buildRecord(kind, data);
@@ -396,10 +271,14 @@ function commitState(next, { keepOnFailure = true } = {}) {
 function replaceLedger(next) {
   const saved = commitState(next);
   view.editing = null;
+  view.error = "";
   view.form = null;
+  view.specDraft = "";
   view.range = { from: "", to: "" };
   view.filters = {};
   view.statementCustomer = "";
+  view.statementDraft = "";
+  view.ledgerRevision += 1;
   view.flashId = null;
   return saved;
 }
@@ -419,6 +298,7 @@ function commitRecords(key, next, record, message) {
     suppliers,
   });
   view.editing = null;
+  view.error = "";
   view.form = null;
   view.flashId = record.id;
   setMessage(saved ? message : "账记在页面上了，但浏览器没能存下来。先别刷新。", saved ? "good" : "bad", { keepForm: false });
@@ -461,13 +341,11 @@ function startEdit(type, id) {
   if (!list.some((row) => row.id === id)) return;
   view.tab = tabForEditing(type);
   view.editing = { type, id };
+  view.error = "";
   view.form = null;
   view.message = "";
   view.flashId = null;
-  render();
-  const formCard = app.querySelector(".editing-form");
-  formCard?.focus({ preventScroll: true });
-  formCard?.scrollIntoView({ block: "start" });
+  refresh();
 }
 
 function loadSample() {
@@ -485,23 +363,29 @@ function clearAll() {
     setDataMessage("现在本来就是空的。", "info");
     return;
   }
-  const dialog = document.querySelector("#clear-dialog");
-  const input = dialog.querySelector("#clear-input");
-  const error = dialog.querySelector("#clear-error");
-  input.value = "";
-  error.textContent = "";
-  dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
-  dialog.querySelector("form").onsubmit = (event) => {
-    event.preventDefault();
-    if (!confirmsClear(input.value)) {
-      error.textContent = "没有清空。请输入「清空」两个字再确认。";
-      input.focus();
-      return;
-    }
-    dialog.close();
-    clearLedger();
-  };
-  dialog.showModal();
+  view.clear = { value: "", error: "" };
+  refresh();
+}
+
+function cancelClear() {
+  view.clear = null;
+  refresh();
+}
+
+function typeClear(value) {
+  view.clear = { value, error: "" };
+  refresh();
+}
+
+function submitClear() {
+  if (!view.clear) return;
+  if (!confirmsClear(view.clear.value)) {
+    view.clear.error = "没有清空。请输入「清空」两个字再确认。";
+    refresh();
+    return;
+  }
+  view.clear = null;
+  clearLedger();
 }
 
 function clearLedger() {
@@ -573,8 +457,9 @@ function addSpec(raw) {
       return;
     }
   }
-  const input = app.querySelector('#entry-form [name="spec"]');
-  if (input) input.value = spec;
+  view.specDraft = "";
+  view.error = "";
+  view.form = { ...view.form, spec };
   setMessage(existed ? `规格栏已填上「${spec}」。` : `已加上常用规格「${spec}」。`, "good");
 }
 
@@ -586,12 +471,9 @@ function removeSpec(spec) {
   setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
 }
 
-function fillField(name, value) {
-  const input = app.querySelector(`#entry-form [name="${name}"]`);
-  if (!input) return;
-  input.value = value;
-  updatePreview();
-  input.focus();
+function typeSpec(value) {
+  view.specDraft = value;
+  refresh();
 }
 
 function validate(kind, data) {
@@ -643,21 +525,6 @@ function buildRecord(kind, data) {
   return { ...priced, customer: data.customer.trim(), amountReceived: roundMoney(received) };
 }
 
-function restoreForm() {
-  const form = app.querySelector("#entry-form");
-  if (!form) return;
-  const values = view.form || (view.editing && tabForEditing(view.editing.type) === view.tab
-    ? valuesFromRecord(view.editing)
-    : defaultValues());
-  for (const [key, value] of Object.entries(values)) {
-    const field = form.elements[key];
-    if (!field) continue;
-    field.value = value ?? "";
-    if (field.type === "date") syncDateDisplay(field);
-  }
-  updatePreview();
-}
-
 function defaultValues() {
   return {
     date: todayISO(),
@@ -692,41 +559,26 @@ function valuesFromRecord(editing) {
   };
 }
 
-function updatePreview() {
-  const form = app.querySelector("#entry-form");
-  if (!form) return;
-  const data = Object.fromEntries(new FormData(form).entries());
+function preview(data) {
   const quantity = parseNumber(data.quantity);
   const unitPrice = parseNumber(data.unitPrice);
   const total = quantity !== null && unitPrice !== null ? lineTotal(roundQty(quantity), roundMoney(unitPrice)) : 0;
-  const totalEl = app.querySelector("#total-preview");
-  if (view.tab === "inventory") {
-    const spec = String(data.spec ?? "").trim();
-    const cost = quantity !== null
-      ? allocatedCost(state.purchases, spec, JIN, quantity)
-      : 0;
-    if (totalEl) totalEl.textContent = formatMoney(cost);
-  } else if (totalEl) {
-    totalEl.textContent = formatMoney(total);
-  }
-  const amount = form.elements.amountReceived;
-  if (amount && view.tab !== "inventory") {
-    const paid = data.payment === "paid";
-    amount.readOnly = paid;
-    if (paid) amount.value = String(total);
-  }
-  const hint = app.querySelector("#stock-hint");
-  if (hint) paintStockHint(hint, data, quantity, view.tab === "inventory" ? "损耗" : "卖掉");
+  const spec = data.spec.trim();
+  const loss = view.tab === "inventory";
+  return {
+    total: loss ? (quantity === null ? 0 : allocatedCost(state.purchases, spec, JIN, quantity)) : total,
+    hint: view.tab === "purchase" ? null : stockHint(spec, quantity, loss ? "损耗" : "卖掉"),
+  };
 }
 
-function paintStockHint(hint, data, quantity, verb) {
-  const spec = String(data.spec ?? "").trim();
+function stockHint(spec, quantity, verb) {
+  const hint = {};
   if (!spec || quantity === null) {
     hint.className = "hint";
     hint.textContent = verb === "损耗"
       ? "写好规格和数量后，这里会告诉你损耗之后还剩多少。"
       : "写好规格和数量后，这里会告诉你卖完还剩多少。";
-    return;
+    return hint;
   }
   const kind = verb === "损耗" ? "loss" : "sale";
   const editingId = view.editing?.type === kind ? view.editing.id : undefined;
@@ -737,15 +589,11 @@ function paintStockHint(hint, data, quantity, verb) {
     hint.className = "hint warn";
     const tail = verb === "损耗" ? "可以照记。" : "可以照记，但请核对是不是漏了进货。";
     hint.textContent = `现在有 ${formatQty(have)} 斤。这笔${verb} ${formatQty(quantity)} 斤后，会变成 ${formatQty(remaining)} 斤。${tail}`;
-    return;
+    return hint;
   }
   hint.className = "hint ok";
   hint.textContent = `现在有 ${formatQty(have)} 斤。这笔${verb}之后还剩 ${formatQty(remaining)} 斤。`;
-}
-
-function rememberForm() {
-  const form = app.querySelector("#entry-form");
-  view.form = form ? Object.fromEntries(new FormData(form).entries()) : null;
+  return hint;
 }
 
 function setDataMessage(text, tone, { keepForm = true } = {}) {
@@ -753,29 +601,16 @@ function setDataMessage(text, tone, { keepForm = true } = {}) {
   view.dataMessageTone = tone;
   view.flashId = null;
   setMessage("", "info", { keepForm });
-  app.querySelector(".data-section .status")?.scrollIntoView({ block: "nearest" });
 }
 
 function setMessage(text, tone = "info", { keepForm = true } = {}) {
-  if (keepForm) rememberForm();
-  else view.form = null;
+  if (!keepForm) {
+    view.error = "";
+    view.form = null;
+  }
   view.message = text;
   view.messageTone = tone;
-  render();
-}
-
-function showFormError(text) {
-  const error = app.querySelector("#form-error");
-  if (!error) return;
-  error.hidden = false;
-  error.textContent = text;
-}
-
-function clearFormError() {
-  const error = app.querySelector("#form-error");
-  if (!error) return;
-  error.hidden = true;
-  error.textContent = "";
+  refresh();
 }
 
 function draftChange(kind, record) {
@@ -880,7 +715,8 @@ function parseNumber(raw) {
   return Number(text.endsWith(".") ? text.slice(0, -1) : text);
 }
 
-function cssEscape(value) {
-  if (window.CSS?.escape) return CSS.escape(value);
-  return String(value).replace(/"/g, '\\"');
-}
+export const actions = {
+  setTab, setAccountsView, filterList, setRange, selectCustomer, changeField, saveEntry, startEdit, cancelEdit,
+  removeRecord, typeSpec, addSpec, removeSpec, loadSample, exportBackup, importBackup, exportCsv,
+  clearAll, cancelClear, typeClear, submitClear,
+};

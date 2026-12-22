@@ -7,7 +7,7 @@ test("desktop and browser sources avoid Electron's unsupported prompt API", () =
   const files = ["index.html"];
   for (const dir of ["src", "electron"]) {
     for (const file of readdirSync(new URL(dir, root), { recursive: true })) {
-      if (/\.(?:[cm]?js|html)$/.test(file)) files.push(`${dir}/${file}`);
+      if (/\.(?:[cm]?jsx?|html)$/.test(file)) files.push(`${dir}/${file}`);
     }
   }
   for (const file of files) {

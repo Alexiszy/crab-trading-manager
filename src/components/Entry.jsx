@@ -1,0 +1,253 @@
+import { useEffect, useRef } from "react";
+import { Plus, PenLine, Tags } from "lucide-react";
+import { formatMoney, formatMonthDay } from "../format.js";
+import { isLegacyCount } from "../ledger.js";
+import { SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
+import { DateField } from "./Filters.jsx";
+
+function Choices({ values, name, actions, empty }) {
+  return (
+    <>
+      <datalist id={name + "-list"}>
+        {values.map((value) => (
+          <option key={value} value={value} />
+        ))}
+      </datalist>
+      {values.length ? (
+        <div
+          className="chips"
+          aria-label={"点一下填入" + { supplier: "供货人", customer: "客户", spec: "规格" }[name]}
+        >
+          {values.map((value) => (
+            <button
+              type="button"
+              key={value}
+              {...{ ["data-fill-" + name]: value }}
+              onClick={(e) => {
+                actions.changeField(name, value);
+                e.currentTarget.form.elements[name].focus();
+              }}
+            >
+              {value}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="hint">{empty}</p>
+      )}
+    </>
+  );
+}
+
+export function Entry({ model: m, actions, kind, noun }) {
+  const { form: f, editRecord: record, preview } = m;
+  const purchase = kind === "purchase",
+    loss = kind === "loss",
+    who = purchase ? "supplier" : "customer";
+  const card = useRef(null);
+  useEffect(() => {
+    if (record) {
+      card.current.focus({ preventScroll: true });
+      card.current.scrollIntoView({ block: "start" });
+    }
+  }, [record]);
+  const field = (name) => ({
+    name,
+    value: f[name],
+    onChange: (e) => actions.changeField(name, e.target.value),
+  });
+  return (
+    <Card ref={card} tabIndex={-1} className={record ? "editing-form" : ""}>
+      <h2>
+        <PenLine />
+        {record ? "修改这笔" : "记一笔"}
+        {noun}
+      </h2>
+      {record && (
+        <p className="status">
+          {isLegacyCount(record) ? "正在补录" : "正在修改"} {formatMonthDay(record.date)}{" "}
+          {record.supplier || record.customer || record.spec} 这一笔
+        </p>
+      )}
+      <form
+        id="entry-form"
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          actions.saveEntry();
+        }}
+      >
+        <div className="pair">
+          <DateField
+            label="日期"
+            name="date"
+            value={f.date}
+            onChange={(value) => actions.changeField("date", value)}
+            required
+          />
+          {!loss && (
+            <label>
+              {purchase ? "供货人" : "客户"}
+              <input
+                {...field(who)}
+                list={who + "-list"}
+                maxLength={40}
+                placeholder={purchase ? "例如：阳澄湖老王" : "例如：张记酒店"}
+                required
+              />
+            </label>
+          )}
+        </div>
+        {!loss && (
+          <Choices
+            actions={actions}
+            name={who}
+            values={purchase ? m.suppliers : m.customers}
+            empty="名字直接打。记下来之后会进名单，下次可以点选。"
+          />
+        )}
+        <label>
+          规格
+          <input {...field("spec")} list="spec-list" maxLength={30} placeholder="例如：公蟹4两" required />
+        </label>
+        <Choices
+          actions={actions}
+          name="spec"
+          values={m.specs}
+          empty={
+            purchase
+              ? "下面可以添加常用规格，下次直接点选。"
+              : "常用规格在「进货」页添加。这里也可以直接打字。"
+          }
+        />
+        <div className="pair">
+          <label>
+            数量（斤）
+            <input
+              {...field("quantity")}
+              inputMode="decimal"
+              placeholder={loss ? "例如：2" : "例如：20"}
+              required
+            />
+          </label>
+          {loss ? (
+            <label>
+              备注（可以不填）
+              <input {...field("note")} maxLength={80} placeholder="例如：运输途中死了" />
+            </label>
+          ) : (
+            <label>
+              单价（元/斤）
+              <input {...field("unitPrice")} inputMode="decimal" placeholder="例如：45" required />
+            </label>
+          )}
+        </div>
+        {kind === "sale" && (
+          <div className="pair payment">
+            <fieldset>
+              <legend>收款情况</legend>
+              <div className="flex gap-3 mt-3">
+                {["unpaid", "paid"].map((value, i) => (
+                  <label key={value}>
+                    <input type="radio" {...field("payment")} value={value} checked={f.payment === value} />{" "}
+                    {i ? "已收款" : "未收款"}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <label>
+              已经收到（元）
+              <input
+                {...field("amountReceived")}
+                value={f.payment === "paid" ? preview.total : f.amountReceived}
+                readOnly={f.payment === "paid"}
+                inputMode="decimal"
+                placeholder="没收就填 0"
+              />
+            </label>
+          </div>
+        )}
+        <div className="total-line">
+          {loss ? "按平均进价" : "本笔合计"}
+          <strong id="total-preview">
+            <SlidingNumber>{formatMoney(preview.total)}</SlidingNumber>
+          </strong>
+        </div>
+        {loss && (
+          <p className="hint">
+            金额用这种规格的全部按斤进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。
+          </p>
+        )}
+        {preview.hint && (
+          <p id="stock-hint" className={preview.hint.className}>
+            {preview.hint.textContent}
+          </p>
+        )}
+        <p id="form-error" role="alert" className="warn" hidden={!m.error}>
+          {m.error}
+        </p>
+        <div className="flex gap-2">
+          <Button type="submit" className="primary grow">
+            <Plus size={18} />
+            {record ? "保存修改" : "记下这笔" + noun}
+          </Button>
+          {record && (
+            <Button id="cancel-edit" onClick={actions.cancelEdit}>
+              取消
+            </Button>
+          )}
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+export function Specs({ model: m, actions }) {
+  return (
+    <Card className="specs">
+      <h2>
+        <Tags />
+        常用规格
+      </h2>
+      <p className="hint">这里只是方便下次点选，例如公蟹4两、母蟹3两。去掉规格不会删除已经记下的账。</p>
+      <div className="chips">
+        {m.specs.length
+          ? m.specs.map((spec) => (
+              <span key={spec}>
+                {spec}
+                <button
+                  type="button"
+                  data-remove-spec={spec}
+                  aria-label={"去掉规格" + spec}
+                  onClick={() => actions.removeSpec(spec)}
+                >
+                  ×
+                </button>
+              </span>
+            ))
+          : "还没有常用规格。"}
+      </div>
+      <form
+        id="spec-form"
+        className="flex gap-2 items-end"
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          actions.addSpec(m.specDraft);
+        }}
+      >
+        <label className="grow">
+          新规格
+          <input
+            name="spec"
+            value={m.specDraft}
+            onChange={(e) => actions.typeSpec(e.target.value)}
+            maxLength={30}
+            placeholder="例如：母蟹5两"
+          />
+        </label>
+        <Button type="submit">添加规格</Button>
+      </form>
+    </Card>
+  );
+}

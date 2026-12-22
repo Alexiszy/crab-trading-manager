@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatDate, formatMonth, formatMonthDay, quickDateRange } from "../src/format.js";
+import { formatDate, formatMoney, formatQty, formatMonth, formatMonthDay, quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
   allocatedCost,
@@ -19,15 +19,35 @@ import {
   stockChange,
 } from "../src/ledger.js";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+
+async function renderLedger(scenario) {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+  });
+  try {
+    const { App } = await server.ssrLoadModule("/src/view.jsx");
+    const { actions, mount } = await import(`../src/main.js?${scenario}`);
+    const app = { actions };
+    mount(model => {
+      app.model = model;
+      app.html = renderToStaticMarkup(createElement(App, { model, actions }));
+    });
+    return app;
+  } finally {
+    await server.close();
+  }
+}
+
 const sample = () => sampleData();
 
 test("saving a sale with a text quantity warns when it exceeds stock", async (t) => {
-  const app = { addEventListener() {}, querySelector: () => null };
   const confirm = t.mock.fn(() => false);
   const setItem = t.mock.fn();
   const globals = {
-    document: { querySelector: () => app },
-    window: {},
     localStorage: { getItem: () => JSON.stringify(sample()), setItem },
     confirm,
   };
@@ -47,20 +67,7 @@ test("failed saved-spec additions and removals leave the list unchanged and show
   const newSpec = "母蟹6两";
   let stored = JSON.stringify(original);
   let failWrites = true;
-  const events = {};
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: () => null,
-  };
-  class SpecForm {
-    id = "spec-form";
-  }
   mockGlobals(t, {
-    document: { querySelector: () => app },
-    HTMLFormElement: SpecForm,
-    FormData: class {
-      get(name) { return name === "spec" ? newSpec : null; }
-    },
     localStorage: {
       getItem: () => stored,
       setItem(_key, value) {
@@ -69,26 +76,25 @@ test("failed saved-spec additions and removals leave the list unchanged and show
       },
     },
   });
-  await import("../src/main.js?saved-specs");
-
-  const add = () => events.submit({ target: new SpecForm(), preventDefault() {} });
-  const remove = () => events.click({
-    target: {
-      closest: (selector) => selector === "[data-remove-spec]" ? { dataset: { removeSpec: existingSpec } } : null,
-    },
-  });
-  const status = () => app.innerHTML.match(/<p id="status"[^>]*>[^<]*<\/p>/)?.[0];
+  const app = await renderLedger("saved-specs");
+  const add = () => app.actions.addSpec(newSpec);
+  const remove = () => app.actions.removeSpec(existingSpec);
+  app.actions.changeField("quantity", "12.5");
+  app.actions.typeSpec(newSpec);
+  const status = () => app.html.match(/<p id="status"[^>]*>[^<]*<\/p>/)?.[0];
 
   add();
   assert.match(status(), /status-bad.*没能保存.*未添加/);
-  assert.ok(!app.innerHTML.includes(`data-remove-spec="${newSpec}"`));
+  assert.ok(!app.html.includes(`data-remove-spec="${newSpec}"`));
   assert.deepEqual(JSON.parse(stored), original);
 
   remove();
   assert.match(status(), /status-bad.*没能保存.*未删除/);
-  assert.ok(app.innerHTML.includes(`data-remove-spec="${existingSpec}"`));
+  assert.ok(app.html.includes(`data-remove-spec="${existingSpec}"`));
   assert.deepEqual(JSON.parse(stored), original);
 
+  assert.equal(app.model.form.quantity, "12.5");
+  assert.equal(app.model.specDraft, newSpec);
   failWrites = false;
   add();
   assert.match(status(), /status-good.*已加上常用规格/);
@@ -100,23 +106,16 @@ test("failed saved-spec additions and removals leave the list unchanged and show
 });
 
 test("when the browser cannot store a replaced ledger, the new ledger stays on screen with a warning", async (t) => {
-  const events = {};
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: () => null,
-  };
   mockGlobals(t, {
-    document: { querySelector: () => app },
     localStorage: {
       getItem: () => JSON.stringify(emptyState()),
       setItem() { throw new DOMException("Storage is full", "QuotaExceededError"); },
     },
   });
-  await import("../src/main.js?replace-ledger-failure");
-
-  events.click({ target: { closest: (selector) => selector === "#load-sample" ? {} : null } });
-  assert.match(app.innerHTML, /status-bad[^>]*>[^<]*没能存下来/);
-  assert.ok(app.innerHTML.includes("阳澄湖老王"));
+  const app = await renderLedger("replace-ledger-failure");
+  app.actions.loadSample();
+  assert.match(app.html, /status-bad[^>]*>[^<]*没能存下来/);
+  assert.ok(app.html.includes("阳澄湖老王"));
 });
 
 test("line total is quantity times unit price, rounded to cents", () => {
@@ -545,30 +544,15 @@ test("inventory loss results keep per-row costs when the loss list is filtered",
     ...data,
     losses: [loss, { ...loss, id: "l2", quantity: 1, note: "筛选", date: "2026-12-01" }],
   };
-  const events = {};
-  const results = {};
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: (selector) => selector === '[data-filter-results="loss"]' ? results : null,
-  };
-  mockGlobals(t, {
-    document: { querySelector: () => app },
-    window: { scrollTo() {} },
-    localStorage: { getItem: () => JSON.stringify(backup) },
-    FormData: class {
-      constructor(form) { return Object.entries(form.filters); }
-    },
-  });
-  await import("../src/main.js?loss-costs");
-  const tab = { dataset: { tab: "inventory" } };
-  events.click({ target: { closest: () => tab } });
+  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(backup) } });
+  const app = await renderLedger("loss-costs");
+  app.actions.setTab("inventory");
 
   const costs = (html) => Array.from(html.matchAll(/data-testid="loss-cost" data-value="([^"]+)"/g), (match) => Number(match[1]));
-  assert.deepEqual(costs(app.innerHTML), [42.57, 170.29]);
+  assert.deepEqual(costs(app.html), [42.57, 170.29]);
 
-  const form = { dataset: { listFilter: "loss" }, filters: { query: "筛选", from: "2026-12-01" } };
-  events.input({ type: "input", target: { closest: () => form } });
-  assert.deepEqual(costs(results.innerHTML), [42.57]);
+  app.actions.filterList("loss", { query: "筛选", from: "2026-12-01" });
+  assert.deepEqual(costs(app.html), [42.57]);
 });
 
 test("saved 只 records can be corrected one at a time through the entry form", async (t) => {
@@ -579,93 +563,52 @@ test("saved 只 records can be corrected one at a time through the entry form", 
     sales: [{ ...data.sales[0], unit: "只" }],
     losses: [{ ...data.losses[0], unit: "只" }],
   };
-  const events = {};
-  const fields = [
-    "date", "supplier", "customer", "spec", "quantity", "unitPrice",
-    "payment", "amountReceived", "note",
-  ];
-  class EntryForm {
-    id = "entry-form";
-    elements = Object.fromEntries(fields.map((name) => [name, { value: "" }]));
-    scrollIntoView() {}
-  }
-  const form = new EntryForm();
-  const dateDisplay = {};
-  Object.assign(form.elements.date, {
-    type: "date",
-    parentElement: { querySelector: () => dateDisplay },
-  });
-  const error = {};
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: (selector) => ({
-      "#entry-form": form,
-      "#form-error": error,
-    })[selector] ?? null,
-  };
   const setItem = t.mock.fn();
-  mockGlobals(t, {
-    document: { querySelector: () => app },
-    window: {},
-    HTMLFormElement: EntryForm,
-    FormData: class {
-      constructor(entry) { this.entry = entry; }
-      entries() {
-        return fields.map((name) => [name, this.entry.elements[name].value]);
-      }
-    },
-    localStorage: { getItem: () => JSON.stringify(backup), setItem },
-  });
-  await import("../src/main.js?legacy-correction");
-  assert.match(app.innerHTML, /待补录斤数（3 笔旧记录）/);
+  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(backup), setItem } });
+  const app = await renderLedger("legacy-correction");
+  assert.match(app.html, /待补录斤数（3 笔旧记录）/);
   assert.equal(setItem.mock.callCount(), 0);
 
-  function edit(kind, id) {
-    const button = { dataset: { edit: kind, id } };
-    events.click({ target: { closest: (selector) => selector === "[data-edit]" ? button : null } });
-  }
-  function submit() {
-    events.submit({ target: form, preventDefault() {} });
-  }
+  const { startEdit: edit, saveEntry: submit, changeField } = app.actions;
   function savedState() {
     return JSON.parse(setItem.mock.calls.at(-1).arguments[1]);
   }
 
   edit("purchase", "p1");
-  assert.equal(dateDisplay.textContent, "2026年11月18日");
-  assert.match(app.innerHTML, /data-date-display aria-hidden="true">选日期</);
-  assert.equal(form.elements.quantity.value, "");
-  assert.equal(form.elements.unitPrice.value, "");
-  assert.doesNotMatch(app.innerHTML, /name="unit"/);
+  assert.match(app.html, /data-date-display="" aria-hidden="true">2026年11月18日</);
+  assert.match(app.html, /data-date-display="" aria-hidden="true">选日期</);
+  assert.equal(app.model.form.quantity, "");
+  assert.equal(app.model.form.unitPrice, "");
+  assert.doesNotMatch(app.html, /name="unit"/);
   submit();
-  assert.match(error.textContent, /数量/);
+  assert.match(app.html, /id="form-error"[^>]*>[^<]*数量/);
   assert.equal(setItem.mock.callCount(), 0);
-  form.elements.quantity.value = "25";
-  form.elements.unitPrice.value = "168";
+  changeField("quantity", "25");
+  changeField("unitPrice", "168");
   submit();
   assert.equal(savedState().purchases[0].unit, "斤");
   assert.equal(savedState().purchases[0].quantity, 25);
   assert.equal(savedState().sales[0].unit, "只");
-  assert.match(app.innerHTML, /待补录斤数（2 笔旧记录）/);
+  assert.match(app.html, /待补录斤数（2 笔旧记录）/);
 
   edit("sale", "s1");
-  assert.equal(form.elements.quantity.value, "");
-  assert.equal(form.elements.unitPrice.value, "");
-  assert.equal(form.elements.amountReceived.value, "2448");
-  form.elements.quantity.value = "9";
-  form.elements.unitPrice.value = "272";
+  assert.equal(app.model.form.quantity, "");
+  assert.equal(app.model.form.unitPrice, "");
+  assert.equal(app.model.form.amountReceived, "2448");
+  changeField("quantity", "9");
+  changeField("unitPrice", "272");
   submit();
   assert.equal(savedState().sales[0].unit, "斤");
   assert.equal(savedState().sales[0].amountReceived, 2448);
 
   edit("loss", "l1");
-  assert.equal(form.elements.quantity.value, "");
-  assert.equal(form.elements.note.value, "运输途中死了");
-  form.elements.quantity.value = "1";
+  assert.equal(app.model.form.quantity, "");
+  assert.equal(app.model.form.note, "运输途中死了");
+  changeField("quantity", "1");
   submit();
   assert.equal(savedState().losses[0].unit, "斤");
-  assert.match(app.innerHTML, /data-remaining="15"/);
-  assert.doesNotMatch(app.innerHTML, /待补录斤数/);
+  assert.match(app.html, /data-remaining="15"/);
+  assert.doesNotMatch(app.html, /待补录斤数/);
 });
 
 test("pending 只 records can be deleted individually after confirmation", async (t) => {
@@ -676,43 +619,24 @@ test("pending 只 records can be deleted individually after confirmation", async
     sales: [{ ...data.sales[0], unit: "只" }, ...data.sales.slice(1)],
     losses: [{ ...data.losses[0], unit: "只" }, ...data.losses.slice(1)],
   };
-  const events = {};
-  const form = {
-    elements: { note: { value: "" } },
-    scrollIntoView() {},
-  };
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: (selector) => selector === "#entry-form" ? form : null,
-  };
   const confirm = t.mock.fn(() => true);
   confirm.mock.mockImplementationOnce(() => false);
   const setItem = t.mock.fn();
   mockGlobals(t, {
-    document: { querySelector: () => app },
-    window: {},
     confirm,
-    FormData: class {
-      entries() { return [["note", form.elements.note.value]]; }
-    },
     localStorage: { getItem: () => JSON.stringify(backup), setItem },
   });
-  await import("../src/main.js?legacy-deletion");
+  const app = await renderLedger("legacy-deletion");
+  const clickDelete = app.actions.removeRecord;
 
-  function clickDelete(kind, id) {
-    const button = { dataset: { delete: kind, id } };
-    events.click({ target: { closest: (selector) => selector === "[data-delete]" ? button : null } });
-  }
-
-  const originalView = app.innerHTML;
+  const originalView = app.html;
   clickDelete("purchase", "p1");
   assert.match(confirm.mock.calls[0].arguments[0], /删除.*进货.*只.*？/);
   assert.equal(setItem.mock.callCount(), 0);
-  assert.equal(app.innerHTML, originalView);
+  assert.equal(app.html, originalView);
 
-  const edit = { dataset: { edit: "loss", id: "l1" } };
-  events.click({ target: { closest: (selector) => selector === "[data-edit]" ? edit : null } });
-  assert.equal(form.elements.note.value, "运输途中死了");
+  app.actions.startEdit("loss", "l1");
+  assert.equal(app.model.form.note, "运输途中死了");
 
   let remaining = 3;
   for (const [kind, key, id] of [
@@ -721,18 +645,18 @@ test("pending 只 records can be deleted individually after confirmation", async
     ["loss", "losses", "l1"],
   ]) {
     const button = `data-delete="${kind}" data-id="${id}">删除</button>`;
-    assert.ok(app.innerHTML.includes(button));
+    assert.ok(app.html.includes(button));
     clickDelete(kind, id);
     remaining -= 1;
     assert.equal(setItem.mock.callCount(), 3 - remaining);
     const saved = JSON.parse(setItem.mock.calls.at(-1).arguments[1]);
     assert.deepEqual(saved[key], backup[key].slice(1));
-    assert.ok(!app.innerHTML.includes(button));
-    if (remaining) assert.ok(app.innerHTML.includes(`待补录斤数（${remaining} 笔旧记录）`));
+    assert.ok(!app.html.includes(button));
+    if (remaining) assert.ok(app.html.includes(`待补录斤数（${remaining} 笔旧记录）`));
   }
   assert.equal(confirm.mock.callCount(), 4);
-  assert.equal(form.elements.note.value, "");
-  assert.doesNotMatch(app.innerHTML, /待补录斤数/);
+  assert.equal(app.model.form.note, "");
+  assert.doesNotMatch(app.html, /待补录斤数/);
 });
 
 test("edits replace purchases, sales and losses in place and recompute stock and accounts", () => {
@@ -952,55 +876,91 @@ test("clear all requires exact confirmation and preserves saved names and specs"
   original.suppliers.push("备用供货人");
   original.specs.push("备用规格");
   let stored = JSON.stringify(original);
-  const events = {};
-  const app = {
-    addEventListener: (event, handler) => { events[event] = handler; },
-    querySelector: () => null,
-  };
-  const input = { focus() {} };
-  const error = {};
-  const cancel = {};
-  const form = {};
-  const dialog = {
-    querySelector: (selector) => ({
-      "#clear-input": input, "#clear-error": error, 'button[type="button"]': cancel, form,
-    })[selector],
-    showModal() { this.open = true; },
-    close() { this.open = false; },
-  };
   mockGlobals(t, {
-    document: { querySelector: (selector) => selector === "#clear-dialog" ? dialog : app },
     localStorage: {
       getItem: () => stored,
       setItem: (_, value) => { stored = value; },
     },
   });
-  await import("../src/main.js?clear-all");
-  const open = () => events.click({ target: { closest: (selector) => selector === "#clear-all" } });
-  const submit = () => form.onsubmit({ preventDefault() {} });
+  const app = await renderLedger("clear-all");
+  const { clearAll: open, submitClear: submit, cancelClear, typeClear } = app.actions;
+  const dialogOpen = () => app.html.includes('id="clear-dialog"');
 
   open();
-  input.value = "清空";
-  cancel.onclick();
-  assert.equal(dialog.open, false);
+  typeClear("清空");
+  cancelClear();
+  assert.equal(dialogOpen(), false);
   assert.deepEqual(JSON.parse(stored), original);
 
   open();
-  assert.equal(input.value, "");
+  assert.equal(app.model.clear.value, "");
   for (const value of ["", "清空 ", "删除"]) {
-    input.value = value;
+    typeClear(value);
     submit();
-    assert.equal(dialog.open, true);
-    assert.match(error.textContent, /没有清空/);
+    assert.equal(dialogOpen(), true);
+    assert.match(app.html, /id="clear-error"[^>]*>没有清空/);
     assert.deepEqual(JSON.parse(stored), original);
   }
 
-  input.value = "清空";
+  typeClear("清空");
   submit();
-  assert.equal(dialog.open, false);
+  assert.equal(dialogOpen(), false);
   assert.deepEqual(JSON.parse(stored), { ...original, purchases: [], sales: [], losses: [] });
-  assert.match(app.innerHTML, /已经清空/);
+  assert.match(app.html, /已经清空/);
   open();
-  assert.equal(dialog.open, false);
-  assert.match(app.innerHTML, /现在本来就是空的/);
+  assert.equal(dialogOpen(), false);
+  assert.match(app.html, /现在本来就是空的/);
+});
+
+test("React totals keep exact formatted text, paid previews and filters preserve the draft", async (t) => {
+  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(sample()) } });
+  const app = await renderLedger("previews");
+  const { setTab, changeField, filterList } = app.actions;
+  setTab("sale");
+  changeField("quantity", "12.5");
+  changeField("unitPrice", "100.01");
+  changeField("payment", "paid");
+  filterList("sale", { query: "查不到的客户" });
+  assert.match(app.html, /没有找到记录/);
+  assert.match(app.html, /name="amountReceived"[^>]*value="1250.13"/);
+  assert.match(app.html, /data-period="all" aria-pressed="true"/);
+  assert.match(app.html, /class="[^"]*calendar-icon/);
+  assert.ok(app.html.includes(">" + formatMoney(1250.13) + "<"));
+  changeField("payment", "unpaid");
+  assert.equal(app.model.form.amountReceived, "");
+  assert.equal(app.model.form.quantity, "12.5");
+});
+
+test("React inventory shows the oversold badge, formatted remainder and pending count link", async (t) => {
+  const data = sample();
+  data.purchases[0].unit = "只";
+  data.sales[0].quantity = 1234.5;
+  const summary = inventorySummary(data.purchases, data.sales, data.losses);
+  const negative = summary.rows.find((row) => row.level === "negative");
+  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(data) } });
+  const app = await renderLedger("oversold");
+  app.actions.setTab("inventory");
+  assert.ok(app.html.includes('class="stock stock-negative"'));
+  assert.match(app.html, /已超卖/);
+  assert.match(app.html, /href="#legacy-heading">待补录斤数/);
+  assert.ok(app.html.includes(">" + formatQty(negative.remaining) + "<"));
+});
+
+test("React shows the selected customer's statement and preserves the selection across account tabs", async (t) => {
+  const data = sample();
+  const customer = data.sales[0].customer;
+  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(data) } });
+  const app = await renderLedger("statement");
+  const { setTab, setAccountsView, selectCustomer, setRange } = app.actions;
+  setTab("accounts");
+  setAccountsView("statement");
+  selectCustomer(customer);
+  setRange({ from: "", to: "" }, customer);
+  assert.ok(app.html.includes("对账单 · " + customer));
+  assert.ok(app.html.includes(formatMoney(customerStatement(data.sales, customer).totals.amount)));
+  assert.match(app.html, /id="print-statement"/);
+  setAccountsView("profit");
+  assert.doesNotMatch(app.html, /id="print-statement"/);
+  setAccountsView("statement");
+  assert.equal(app.model.statementCustomer, customer);
 });

@@ -10,20 +10,6 @@
   </head>
   <body>
     <div id="app"></div>
-    <dialog id="clear-dialog" aria-labelledby="clear-title" aria-describedby="clear-description">
-      <form>
-        <h2 id="clear-title">清空全部</h2>
-        <p id="clear-description">清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。</p>
-        <label for="clear-input">请输入「清空」
-          <input id="clear-input" autocomplete="off" autofocus aria-describedby="clear-error">
-        </label>
-        <p id="clear-error" role="alert"></p>
-        <div class="clear-actions">
-          <button type="button" class="secondary">取消</button>
-          <button type="submit" class="primary">确认清空</button>
-        </div>
-      </form>
-    </dialog>
-    <script type="module" src="./src/main.js"></script>
+    <script type="module" src="./src/root.jsx"></script>
   </body>
 </html>

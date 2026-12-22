@@ -1,0 +1,91 @@
+import { CalendarDays, Search } from "lucide-react";
+import { formatDate, matchesQuickDateRange, quickDateRange } from "../format.js";
+
+export function DateField({ label, name, value = "", onChange, required }) {
+  return (
+    <label className="date-field">
+      {label}
+      <span className="date-control">
+        <span data-date-display="" aria-hidden="true">
+          {formatDate(value) || "选日期"}
+        </span>
+        <CalendarDays size={17} className="calendar-icon" />
+        <input
+          type="date"
+          name={name}
+          required={required}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </span>
+    </label>
+  );
+}
+export function Dates({ range, change }) {
+  const now = new Date();
+  return (
+    <>
+      <div className="quick" role="group" aria-label="快捷日期">
+        {Object.entries({ "this-month": "本月", "last-month": "上月", all: "全部" }).map(
+          ([period, label]) => (
+            <button
+              type="button"
+              key={period}
+              data-period={period}
+              aria-pressed={matchesQuickDateRange(period, range, now)}
+              onClick={() => change(quickDateRange(period))}
+            >
+              {label}
+            </button>
+          ),
+        )}
+      </div>
+      <div className="dates">
+        {["from", "to"].map((name, i) => (
+          <DateField
+            key={name}
+            label={i ? "到" : "从"}
+            name={name}
+            value={range[name]}
+            onChange={(value) => change({ [name]: value })}
+          />
+        ))}
+      </div>
+    </>
+  );
+}
+export function Filter({ kind, range, actions }) {
+  const change = (patch) => actions.filterList(kind, patch);
+  return (
+    <>
+      <form
+        className="filters"
+        data-list-filter={kind}
+        role="search"
+        aria-label="筛选记录"
+        onSubmit={(e) => e.preventDefault()}
+      >
+        <label className="relative">
+          <Search className="absolute left-3 top-3" size={17} />
+          <input
+            type="search"
+            aria-label="搜索"
+            name="query"
+            defaultValue={range.query ?? ""}
+            placeholder="名字、规格或备注"
+            onCompositionEnd={(e) => change({ query: e.currentTarget.value })}
+            onChange={(e) => {
+              if (!e.nativeEvent.isComposing) change({ query: e.currentTarget.value });
+            }}
+          />
+        </label>
+        <Dates range={range} change={change} />
+      </form>
+      {range.from && range.to && range.from > range.to && (
+        <p className="warn" role="alert">
+          开始日期不能晚于结束日期。
+        </p>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,203 @@
+import { useEffect, useRef } from "react";
+import { motion } from "motion/react";
+import {
+  PackagePlus,
+  ShoppingBag,
+  Boxes,
+  BookOpen,
+  ChartColumn,
+  Database,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  Trash2,
+  BookOpenCheck,
+  ShieldCheck,
+} from "lucide-react";
+import { formatDate } from "./format.js";
+import { AnimatedTabs, SpotlightCard as Card, RippleButton as Button, spring } from "./components/ui";
+import { Entry, Specs } from "./components/Entry.jsx";
+import { Records, Legacy } from "./components/Records.jsx";
+import { Inventory, Stats } from "./components/Inventory.jsx";
+import { Accounts } from "./components/Accounts.jsx";
+
+const tabs = [
+  ["purchase", "进货", PackagePlus],
+  ["sale", "卖货", ShoppingBag],
+  ["inventory", "库存", Boxes],
+  ["accounts", "账目", BookOpen],
+  ["stats", "统计", ChartColumn],
+];
+const labels = { purchase: "进货", sale: "卖货", loss: "损耗" };
+
+function ClearDialog({ clear, actions }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current.showModal();
+  }, []);
+  return (
+    <dialog
+      id="clear-dialog"
+      ref={ref}
+      onCancel={actions.cancelClear}
+      aria-labelledby="clear-title"
+      aria-describedby="clear-description"
+    >
+      <motion.form
+        initial={{ scale: 0.96, y: 12 }}
+        animate={{ scale: 1, y: 0 }}
+        transition={spring}
+        onSubmit={(e) => {
+          e.preventDefault();
+          actions.submitClear();
+          ref.current.querySelector("input").focus();
+        }}
+      >
+        <h2 id="clear-title">清空全部</h2>
+        <p id="clear-description">
+          清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。
+        </p>
+        <label>
+          请输入「清空」
+          <input
+            id="clear-input"
+            autoComplete="off"
+            autoFocus
+            aria-describedby="clear-error"
+            value={clear.value}
+            onChange={(e) => actions.typeClear(e.target.value)}
+          />
+        </label>
+        <p id="clear-error" className="warn" role="alert">
+          {clear.error}
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={actions.cancelClear}>取消</Button>
+          <Button type="submit" className="primary">
+            确认清空
+          </Button>
+        </div>
+      </motion.form>
+    </dialog>
+  );
+}
+function Data({ model: m, actions }) {
+  const status = useRef(null);
+  useEffect(() => {
+    status.current?.scrollIntoView({ block: "nearest" });
+  }, [m.dataMessage]);
+  return (
+    <Card id="data-section" tabIndex={-1}>
+      <div className="data-bar">
+        <h2>
+          <Database />
+          数据
+        </h2>
+        <Button id="load-sample" onClick={actions.loadSample}>
+          <BookOpenCheck />
+          看看示例
+        </Button>
+        <Button id="export-backup" onClick={actions.exportBackup}>
+          <Download />
+          导出备份
+        </Button>
+        <label className="file-btn">
+          <Upload />
+          导入备份
+          <input
+            className="sr-only"
+            id="import-file"
+            type="file"
+            accept="application/json,.json"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) actions.importBackup(file);
+            }}
+          />
+        </label>
+        <details>
+          <summary>
+            <FileSpreadsheet />
+            导出 CSV
+          </summary>
+          <div>
+            {Object.entries(labels).map(([kind, label]) => (
+              <button
+                key={kind}
+                data-csv={kind}
+                onClick={(e) => {
+                  actions.exportCsv(kind);
+                  e.currentTarget.closest("details").open = false;
+                }}
+              >
+                {label} CSV
+              </button>
+            ))}
+          </div>
+        </details>
+        <Button className="danger" id="clear-all" onClick={actions.clearAll}>
+          <Trash2 />
+          清空全部
+        </Button>
+      </div>
+      {m.dataMessage && (
+        <p ref={status} className={"status status-" + m.dataMessageTone} id="data-status" role="status">
+          {m.dataMessage}
+        </p>
+      )}
+    </Card>
+  );
+}
+export function App({ model: m, actions }) {
+  const kind = m.tab === "inventory" ? "loss" : m.tab;
+  const props = { model: m, actions, kind, noun: labels[kind] };
+  useEffect(() => {
+    if (!m.editing) window.scrollTo(0, 0);
+  }, [m.tab, m.accountsView]);
+  return (
+    <div className="page">
+      <header>
+        <div className="flex items-center gap-3">
+          <img width="46" height="46" src="./favicon.svg" alt="" />
+          <h1>螃蟹交易管理</h1>
+        </div>
+        <div className="backup">
+          <div>
+            数据只保存在当前设备本地，记得常导出备份。
+            <p>上次备份：{m.lastBackup ? formatDate(m.lastBackup) : "还没备份"}</p>
+          </div>
+          <a href="#data-section">
+            <ShieldCheck size={17} />
+            数据/备份
+          </a>
+        </div>
+      </header>
+      <AnimatedTabs items={tabs} value={m.tab} onChange={actions.setTab} />
+      {m.message && (
+        <p id="status" className={"status status-" + m.messageTone} role="status">
+          {m.message}
+        </p>
+      )}
+      <main id="panel" key={m.tab}>
+        {m.tab === "accounts" ? (
+          <Accounts {...props} />
+        ) : m.tab === "stats" ? (
+          <Stats months={m.months} />
+        ) : (
+          <>
+            <div className="workspace">
+              <Entry {...props} />
+              <Records {...props} />
+            </div>
+            {m.tab === "purchase" && <Specs {...props} />}
+            {m.inventory && <Inventory inventory={m.inventory} />}
+          </>
+        )}
+      </main>
+      <Legacy {...props} />
+      <Data {...props} />
+      {m.clear && <ClearDialog clear={m.clear} actions={actions} />}
+    </div>
+  );
+}

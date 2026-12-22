@@ -1,0 +1,39 @@
+name: Build Windows
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Verify installer and portable executables
+        id: verify
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          foreach ($kind in 'setup', 'portable') {
+            $file = "release/crab-trading-manager-$kind-$version-x64.exe"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item $file).Length -eq 0) {
+              throw "Missing or empty executable $file"
+            }
+            "$kind=$file" >> $env:GITHUB_OUTPUT
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crab-trading-manager-windows-x64
+          if-no-files-found: error
+          path: |
+            ${{ steps.verify.outputs.setup }}
+            ${{ steps.verify.outputs.portable }}

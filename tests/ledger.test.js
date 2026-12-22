@@ -945,3 +945,62 @@ test("month labels read as a Chinese year and month, and a bad month shows nothi
   assert.equal(formatMonth("2026-11"), "2026年11月");
   for (const bad of ["", undefined, "2026-13", "2026-1", "2026-11-01"]) assert.equal(formatMonth(bad), "");
 });
+
+test("clear all requires exact confirmation and preserves saved names and specs", async (t) => {
+  const original = sample();
+  original.customers.push("备用客户");
+  original.suppliers.push("备用供货人");
+  original.specs.push("备用规格");
+  let stored = JSON.stringify(original);
+  const events = {};
+  const app = {
+    addEventListener: (event, handler) => { events[event] = handler; },
+    querySelector: () => null,
+  };
+  const input = { focus() {} };
+  const error = {};
+  const cancel = {};
+  const form = {};
+  const dialog = {
+    querySelector: (selector) => ({
+      "#clear-input": input, "#clear-error": error, 'button[type="button"]': cancel, form,
+    })[selector],
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  };
+  mockGlobals(t, {
+    document: { querySelector: (selector) => selector === "#clear-dialog" ? dialog : app },
+    localStorage: {
+      getItem: () => stored,
+      setItem: (_, value) => { stored = value; },
+    },
+  });
+  await import("../src/main.js?clear-all");
+  const open = () => events.click({ target: { closest: (selector) => selector === "#clear-all" } });
+  const submit = () => form.onsubmit({ preventDefault() {} });
+
+  open();
+  input.value = "清空";
+  cancel.onclick();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(JSON.parse(stored), original);
+
+  open();
+  assert.equal(input.value, "");
+  for (const value of ["", "清空 ", "删除"]) {
+    input.value = value;
+    submit();
+    assert.equal(dialog.open, true);
+    assert.match(error.textContent, /没有清空/);
+    assert.deepEqual(JSON.parse(stored), original);
+  }
+
+  input.value = "清空";
+  submit();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(JSON.parse(stored), { ...original, purchases: [], sales: [], losses: [] });
+  assert.match(app.innerHTML, /已经清空/);
+  open();
+  assert.equal(dialog.open, false);
+  assert.match(app.innerHTML, /现在本来就是空的/);
+});

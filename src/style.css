@@ -687,3 +687,19 @@ input[readonly] { background: #f6f1e8; color: var(--ink-soft); }
     break-inside: avoid;
   }
 }
+
+#clear-dialog {
+  width: min(26rem, calc(100% - 24px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+#clear-dialog::backdrop { background: rgb(36 28 22 / 45%); }
+#clear-dialog form { display: grid; gap: 14px; }
+#clear-error { color: var(--bad); }
+#clear-error:empty { display: none; }
+.clear-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

@@ -809,21 +809,21 @@ tfoot {
   }
 }
 @media print {
-  :root,
-  body,
+  :root:has(.statement),
+  body:has(.statement),
   .statement {
     background: white !important;
     color: black;
     font-size: 11pt;
   }
-  .page > :not(main),
-  main > :not(.statement),
+  .page:has(.statement) > :not(main),
+  main:has(.statement) > :not(.statement),
   .statement button,
   .statement-cards {
     display: none !important;
   }
-  .page,
-  main,
+  .page:has(.statement),
+  main:has(.statement),
   .statement {
     display: block;
     margin: 0;

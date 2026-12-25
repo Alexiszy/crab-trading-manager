@@ -1,6 +1,17 @@
 import { CalendarDays, Search } from "lucide-react";
 import { formatDate, matchesQuickDateRange, quickDateRange } from "../format.js";
 
+function openDatePicker(event) {
+  const input = event.currentTarget;
+  if (!input.showPicker) return;
+  try {
+    input.showPicker();
+    event.preventDefault();
+  } catch {
+    // Keep the browser's native date editing when the picker is unavailable.
+  }
+}
+
 export function DateField({ label, name, value = "", onChange, required }) {
   return (
     <label className="date-field">
@@ -15,6 +26,7 @@ export function DateField({ label, name, value = "", onChange, required }) {
           name={name}
           required={required}
           value={value}
+          onClick={openDatePicker}
           onChange={(e) => onChange(e.target.value)}
         />
       </span>
@@ -79,6 +91,17 @@ export function Filter({ kind, range, actions }) {
             }}
           />
         </label>
+        {kind === "sale" && (
+          <label className="owed-only">
+            <input
+              type="checkbox"
+              name="owedOnly"
+              checked={!!range.owedOnly}
+              onChange={(e) => change({ owedOnly: e.target.checked })}
+            />
+            只看欠款
+          </label>
+        )}
         <Dates range={range} change={change} />
       </form>
       {range.from && range.to && range.from > range.to && (

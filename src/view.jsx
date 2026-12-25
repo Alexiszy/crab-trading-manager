@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import {
   PackagePlus,
   ShoppingBag,
@@ -14,9 +14,9 @@ import {
   BookOpenCheck,
   ShieldCheck,
 } from "lucide-react";
-import { formatDate } from "./format.js";
+import { formatDate, formatMoney } from "./format.js";
 import { AnimatedTabs, SpotlightCard as Card, RippleButton as Button, spring } from "./components/ui";
-import { Entry, Specs } from "./components/Entry.jsx";
+import { ContactList, Entry, Specs } from "./components/Entry.jsx";
 import { Records, Legacy } from "./components/Records.jsx";
 import { Inventory, Stats } from "./components/Inventory.jsx";
 import { Accounts } from "./components/Accounts.jsx";
@@ -103,6 +103,63 @@ function ClearDialog({ clear, actions }) {
   );
 }
 
+function RepaymentDialog({ repayment, actions }) {
+  const { sale, owed, value, error } = repayment;
+  const field = useRef(null);
+  useEffect(() => {
+    if (error) field.current?.focus();
+  }, [repayment, error]);
+  return (
+    <ConfirmDialog
+      id="repayment"
+      title={`记回款 · ${sale.customer}`}
+      message={`${formatDate(sale.date)}，${sale.spec}。本笔还欠 ${formatMoney(owed)}。`}
+      confirmLabel="记下回款"
+      onSubmit={actions.submitRepayment}
+      onCancel={actions.cancelRepayment}
+    >
+      <label>
+        本次收到（元）
+        <input id="repayment-amount" ref={field} autoFocus autoComplete="off" inputMode="decimal"
+          value={value} onChange={e => actions.typeRepayment(e.target.value)}
+          aria-invalid={!!error} aria-describedby="repayment-error" />
+      </label>
+      <p id="repayment-error" className="warn" role="alert">{error}</p>
+    </ConfirmDialog>
+  );
+}
+
+function ContactDialog({ model, actions }) {
+  const { field, value, name, error } = model.contact;
+  const customer = field === "customer";
+  const merge = name && value.trim() !== name && (customer ? model.customers : model.suppliers).includes(value.trim());
+  return (
+    <ConfirmDialog
+      id="contact"
+      title={(name ? "重命名" : "添加") + (customer ? "客户" : "供货人")}
+      message={name ? `「${name}」的历史账目也会同步更新。` : "添加后可在记账时直接选择。"}
+      confirmLabel={merge ? "确认合并" : "保存"}
+      onSubmit={actions.submitContact}
+      onCancel={actions.cancelContact}
+    >
+      <label>
+        名称
+        <input
+          id="contact-name"
+          autoFocus
+          maxLength={40}
+          value={value}
+          onChange={e => actions.typeContact(e.target.value)}
+          aria-describedby="contact-feedback"
+        />
+      </label>
+      <p id="contact-feedback" role="alert" className="warn">
+        {error || (merge && `将合并到「${value.trim()}」，两边的账目会一起统计。`)}
+      </p>
+    </ConfirmDialog>
+  );
+}
+
 function Data({ model: m, actions }) {
   const status = useRef(null);
   useEffect(() => {
@@ -144,7 +201,7 @@ function Data({ model: m, actions }) {
             }}
           />
         </label>
-        <details>
+        <details className="csv-menu">
           <summary>
             <FileSpreadsheet />
             导出 CSV
@@ -194,6 +251,7 @@ export function App({ model: m, actions }) {
           <div>
             数据只保存在当前设备本地，记得常导出备份。
             <p>上次备份：{m.lastBackup ? formatDate(m.lastBackup) : "还没备份"}</p>
+            {m.backupReminder && <p className="warn font-semibold" role="status">{m.backupReminder}</p>}
           </div>
           <a href="#data-section">
             <ShieldCheck size={17} />
@@ -202,6 +260,17 @@ export function App({ model: m, actions }) {
         </div>
       </header>
       <AnimatedTabs items={tabs} value={m.tab} onChange={actions.setTab} />
+      {(m.conflict || m.readError || m.unsaved) && (
+        <div className="status status-bad flex flex-wrap items-center gap-3" role="alert">
+          <span className="grow">
+            {m.readError ? "本地账本读取失败，已暂停写入。请检查存储权限。"
+              : m.conflict ? "其他窗口已更改账本。为防止覆盖，当前页面已暂停写入。"
+              : "当前改动尚未存入本地。离开前请先导出备份。"}
+          </span>
+          <Button onClick={actions.exportBackup}>备份当前页面</Button>
+          {m.conflict && <Button onClick={actions.reloadLatest}>读取最新账本</Button>}
+        </div>
+      )}
       {m.quarantinePending && (
         <p className="status status-bad" role="alert">
           原始数据未能单独保存，已暂停写入以免覆盖。请先<a href="#export-corrupt">下载原始损坏数据</a>，离开前也请导出新账本备份。
@@ -216,20 +285,29 @@ export function App({ model: m, actions }) {
         {m.tab === "accounts" ? (
           <Accounts {...props} />
         ) : m.tab === "stats" ? (
-          <Stats months={m.months} />
+          <Stats months={m.months} metric={m.metric} costMethod={m.costMethod} actions={actions} />
         ) : (
           <>
             <div className="workspace">
               <Entry {...props} />
               <Records {...props} />
             </div>
+            {m.tab !== "inventory" && <ContactList {...props} />}
             {m.tab === "purchase" && <Specs {...props} />}
-            {m.inventory && <Inventory inventory={m.inventory} />}
+            {m.inventory && <Inventory inventory={m.inventory} costMethod={m.costMethod} />}
           </>
         )}
       </main>
       <Legacy {...props} />
       <Data {...props} />
+      {m.canUndo && (
+        <div role="status" className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-stone-800 px-4 py-2 whitespace-nowrap text-white shadow-lg">
+          已更新账本
+          <Button id="undo-change" className="text-stone-900" onClick={actions.undoChange}>撤销</Button>
+        </div>
+      )}
+      {m.contact && <ContactDialog {...props} />}
+      {m.repayment && <RepaymentDialog repayment={m.repayment} actions={actions} />}
       {m.confirm && (
         <ConfirmDialog
           title={m.confirm.title}

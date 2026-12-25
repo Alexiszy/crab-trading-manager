@@ -1,18 +1,41 @@
 import { memo, useEffect, useRef } from "react";
-import { motion } from "motion/react";
+import { m as motion } from "motion/react";
 import { ListFilter } from "lucide-react";
 import clsx from "clsx";
-import { amountOwed, lineTotal } from "../ledger.js";
+import { amountOwed, amountPayable, lineTotal } from "../ledger.js";
 import { formatMoney, formatQty, formatDate } from "../format.js";
 import { Filter } from "./Filters.jsx";
 import { spring, SpotlightCard as Card, SlidingNumber } from "./ui";
 
-function Controls({ kind, id, editing, actions, legacy }) {
+function Controls({ kind, id, editing, actions, legacy, owed }) {
+  const isEditing = editing?.type === kind && editing.id === id;
   return (
     <div className="controls">
+      {owed > 0 && kind === "sale" && (
+        <button
+          type="button"
+          data-repayment={id}
+          disabled={isEditing}
+          onClick={() => actions.openRepayment(id)}
+        >
+          记回款
+        </button>
+      )}
+      {owed > 0 && (
+        <button
+          type="button"
+          className="settle"
+          data-settle={kind}
+          data-id={id}
+          disabled={isEditing}
+          onClick={() => actions.settle(kind, id)}
+        >
+          {kind === "sale" ? "收齐" : "付清"}
+        </button>
+      )}
       <button
         type="button"
-        disabled={editing?.type === kind && editing.id === id}
+        disabled={isEditing}
         data-edit={kind}
         data-id={id}
         onClick={() => actions.startEdit(kind, id)}
@@ -31,18 +54,31 @@ function Controls({ kind, id, editing, actions, legacy }) {
     </div>
   );
 }
-export function Legacy({ model: m, actions }) {
-  if (!m.legacyCount) return null;
+export function Legacy({ model, actions }) {
+  if (!model.legacyCount) return null;
+  return (
+    <LegacyList
+      count={model.legacyCount}
+      records={model.legacyRecords}
+      revision={model.ledgerRevision}
+      range={model.legacyFilter}
+      editing={model.editing}
+      actions={actions}
+    />
+  );
+}
+
+const LegacyList = memo(function LegacyList({ count, records, revision, range, editing, actions }) {
   return (
     <Card>
-      <h2 id="legacy-heading">待补录斤数（{m.legacyCount} 笔旧记录）</h2>
+      <h2 id="legacy-heading">待补录斤数（{count} 笔旧记录）</h2>
       <p className="hint">
         这些记录原来按「只」记账，暂未计入库存和账目。请逐笔填写实际斤数，进货和卖货还需填写每斤单价。
       </p>
-      <Filter key={m.ledgerRevision} kind="legacy" range={m.legacyFilter} actions={actions} />
+      <Filter key={revision} kind="legacy" range={range} actions={actions} />
       <div data-filter-results="legacy">
-        {m.legacyRecords.length
-          ? m.legacyRecords.map(({ kind, label, record: r }) => (
+        {records.length
+          ? records.map(({ kind, label, record: r }) => (
               <article className="line" key={r.id}>
                 <p>
                   {label} · {formatDate(r.date)} · {r.spec} · {formatQty(r.quantity)} 只
@@ -51,28 +87,29 @@ export function Legacy({ model: m, actions }) {
                   {kind === "sale" ? " · 原已收 " + formatMoney(r.amountReceived) : ""}
                   {r.note ? " · " + r.note : ""}
                 </p>
-                <Controls legacy kind={kind} id={r.id} editing={m.editing} actions={actions} />
+                <Controls legacy kind={kind} id={r.id} editing={editing} actions={actions} />
               </article>
             ))
           : "没有找到记录。"}
       </div>
     </Card>
   );
-}
+});
 
-const Row = memo(function Row({ r, kind, editing, fresh, actions }) {
+const Row = memo(function Row({ r, kind, editing, fresh, actions, animate }) {
   const ref = useRef(null);
   useEffect(() => {
     if (fresh) ref.current.scrollIntoView({ block: "nearest" });
   }, [fresh]);
-  const loss = kind === "loss",
-    owed = kind === "sale" && amountOwed(r);
+  const loss = kind === "loss";
+  const sale = kind === "sale";
+  const owed = loss ? 0 : sale ? amountOwed(r) : amountPayable(r);
   return (
     <motion.article
       ref={ref}
-      initial={{ y: 8 }}
+      initial={animate ? { y: 8 } : false}
       animate={{ y: 0 }}
-      layout="position"
+      layout={animate && "position"}
       transition={spring}
       className={clsx("record", { "is-fresh": fresh, "is-editing": editing?.id === r.id })}
       data-id={r.id}
@@ -88,8 +125,9 @@ const Row = memo(function Row({ r, kind, editing, fresh, actions }) {
           {formatQty(r.quantity)} {r.unit}
           {!loss && " × " + formatMoney(r.unitPrice)}
         </p>
+        {!loss && r.note && <p className="record-note">{r.note}</p>}
       </div>
-      <div className="text-right">
+      <div className="record-amount">
         {loss ? (
           <strong data-testid="loss-cost" data-value={r.cost}>
             {formatMoney(r.cost)}
@@ -97,20 +135,48 @@ const Row = memo(function Row({ r, kind, editing, fresh, actions }) {
         ) : (
           <strong>{formatMoney(lineTotal(r.quantity, r.unitPrice))}</strong>
         )}
-        {kind === "sale" && (
-          <p className={owed > 0 ? "warn" : "ok"}>{owed > 0 ? "欠 " + formatMoney(owed) : "已收齐"}</p>
+        {!loss && (
+          <p className={owed > 0 ? "warn" : "ok"}>
+            {owed > 0 ? (sale ? "还欠 " : "欠付 ") + formatMoney(owed) : sale ? "已收齐" : "已付清"}
+          </p>
         )}
       </div>
-      <Controls kind={kind} id={r.id} editing={editing} actions={actions} />
+      <Controls kind={kind} id={r.id} editing={editing} actions={actions} owed={owed} />
     </motion.article>
+  );
+});
+
+const VisibleRows = memo(function VisibleRows({ rows, limit, kind, editing, flashId, actions }) {
+  const visible = rows.slice(0, limit);
+  return (
+    <>
+      {visible.map((r) => (
+        <Row
+          key={r.id}
+          r={r}
+          animate={visible.length <= 50}
+          kind={kind}
+          editing={editing}
+          fresh={flashId === r.id}
+          actions={actions}
+        />
+      ))}
+      {visible.length < rows.length && (
+        <div className="list-paging">
+          <span className="hint" role="status">已显示 {visible.length} / {rows.length} 笔</span>
+          <button type="button" onClick={() => actions.showMore(false)}>显示更多</button>
+          <button type="button" onClick={() => actions.showMore(true)}>展开全部</button>
+        </div>
+      )}
+    </>
   );
 });
 
 export function Records({ model: m, actions, kind, noun }) {
   const rows = m.purchases ?? m.sales ?? m.losses,
     total = m.purchaseTotal ?? m.saleTotal;
-  const { query, from, to } = m.filter,
-    filtered = query?.trim() || from || to;
+  const { query, from, to, owedOnly } = m.filter,
+    filtered = query?.trim() || from || to || owedOnly;
   const loss = kind === "loss";
   return (
     <Card className="list-card">
@@ -125,7 +191,7 @@ export function Records({ model: m, actions, kind, noun }) {
             {filtered ? "找到" : "共"} {rows.length} 笔
           </span>
           {loss ? (
-            "金额按平均进价"
+            m.costMethod === "moving" ? "按移动加权平均进价" : "按全周期平均进价"
           ) : (
             <span>
               合计{" "}
@@ -136,16 +202,14 @@ export function Records({ model: m, actions, kind, noun }) {
           )}
         </div>
         {rows.length ? (
-          rows.map((r) => (
-            <Row
-              key={r.id}
-              r={r}
-              kind={kind}
-              editing={m.editing}
-              fresh={m.flashId === r.id}
-              actions={actions}
-            />
-          ))
+          <VisibleRows
+            rows={rows}
+            limit={m.visibleLimit}
+            kind={kind}
+            editing={m.editing}
+            flashId={m.flashId}
+            actions={actions}
+          />
         ) : (
           <div className="empty">
             <img src="./lake.svg" alt="" width="268" height="128" />

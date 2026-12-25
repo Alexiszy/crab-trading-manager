@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Plus, PenLine, Tags } from "lucide-react";
+import { Plus, PenLine, Tags, Users } from "lucide-react";
 import { formatMoney, formatMonthDay } from "../format.js";
 import { isLegacyCount } from "../ledger.js";
 import { SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
@@ -43,6 +43,7 @@ export function Entry({ model: m, actions, kind, noun }) {
   const { form: f, editRecord: record, preview } = m;
   const purchase = kind === "purchase",
     loss = kind === "loss",
+    amountField = purchase ? "amountPaid" : "amountReceived",
     who = purchase ? "supplier" : "customer";
   const card = useRef(null);
   useEffect(() => {
@@ -142,27 +143,39 @@ export function Entry({ model: m, actions, kind, noun }) {
             </label>
           )}
         </div>
-        {kind === "sale" && (
+        {preview.average !== undefined && (
+          <p className="hint" id="average-price">
+            {preview.average == null ? "暂无进货均价" : `参考平均进价 ${formatMoney(preview.average)} / 斤`}
+            {m.costMethod === "moving" && "（按卖货当日）"}
+          </p>
+        )}
+        {!loss && (
+          <label>
+            备注（可以不填）
+            <input {...field("note")} maxLength={80} placeholder="例如：送货地点、批次" />
+          </label>
+        )}
+        {!loss && (
           <div className="pair payment">
             <fieldset>
-              <legend>收款情况</legend>
+              <legend>{purchase ? "付款情况" : "收款情况"}</legend>
               <div className="flex gap-3 mt-3">
                 {["unpaid", "paid"].map((value, i) => (
                   <label key={value}>
                     <input type="radio" {...field("payment")} value={value} checked={f.payment === value} />{" "}
-                    {i ? "已收款" : "未收款"}
+                    {purchase ? (i ? "已付清" : "未付清") : (i ? "已收款" : "未收款")}
                   </label>
                 ))}
               </div>
             </fieldset>
             <label>
-              已经收到（元）
+              {purchase ? "已经支付（元）" : "已经收到（元）"}
               <input
-                {...field("amountReceived")}
-                value={f.payment === "paid" ? preview.total : f.amountReceived}
+                {...field(amountField)}
+                value={f.payment === "paid" ? preview.total : f[amountField]}
                 readOnly={f.payment === "paid"}
                 inputMode="decimal"
-                placeholder="没收就填 0"
+                placeholder={purchase ? "没付就填 0" : "没收就填 0"}
               />
             </label>
           </div>
@@ -173,9 +186,16 @@ export function Entry({ model: m, actions, kind, noun }) {
             <SlidingNumber>{formatMoney(preview.total)}</SlidingNumber>
           </strong>
         </div>
+        {preview.owed > 0 && (
+          <p className="hint warn" role="status" id="balance-preview">
+            {purchase ? "本笔将记为应付 " : "本笔将记为欠款 "}{formatMoney(preview.owed)}
+          </p>
+        )}
         {loss && (
           <p className="hint">
-            金额用这种规格的全部按斤进货平均价来算。还没进过时先是 0 元，以后补上进货会重算。
+            {m.costMethod === "moving"
+              ? "按损耗当日的移动加权平均进价计算。还没进过时按 0 元计。"
+              : "按全周期平均进价计算。还没进过时先是 0 元，以后补上进货会重算。"}
           </p>
         )}
         {preview.hint && (
@@ -198,6 +218,36 @@ export function Entry({ model: m, actions, kind, noun }) {
           )}
         </div>
       </form>
+    </Card>
+  );
+}
+
+export function ContactList({ model, actions, kind }) {
+  const purchase = kind === "purchase";
+  const names = purchase ? model.suppliers : model.customers;
+  const field = purchase ? "supplier" : "customer";
+  const label = purchase ? "供货人" : "客户";
+  return (
+    <Card>
+      <div className="line">
+        <h2 className="mb-0"><Users />{label}名单 <small>共 {names.length} 位</small></h2>
+        <Button onClick={() => actions.openContact(field)}><Plus size={16} />添加{label}</Button>
+      </div>
+      {names.length > 0 && (
+        <details className="contact-manage mt-3">
+          <summary className="w-fit">管理名单</summary>
+          <p className="hint mt-3">重命名会同步更新历史账目。改成已有的名字可合并，移除只影响名单。</p>
+          {names.map(name => (
+            <div className="line" key={name}>
+              <strong>{name}</strong>
+              <div className="controls">
+                <button type="button" onClick={() => actions.openContact(field, name)}>重命名 / 合并</button>
+                <button type="button" className="danger" onClick={() => actions.deleteContact(field, name)}>移除</button>
+              </div>
+            </div>
+          ))}
+        </details>
+      )}
     </Card>
   );
 }

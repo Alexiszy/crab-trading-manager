@@ -1,13 +1,21 @@
+import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { MotionConfig } from "motion/react";
-import { actions, mount } from "./main.js";
+import { LazyMotion, MotionConfig, domMax } from "motion/react";
+import { ledgerStore } from "./main.js";
 import { App } from "./view.jsx";
+import { ErrorBoundary } from "./components/ErrorBoundary.jsx";
 
-const root = createRoot(document.getElementById("app"));
-mount((model) =>
-  root.render(
+function Ledger() {
+  const model = useSyncExternalStore(ledgerStore.subscribe, ledgerStore.getSnapshot);
+  return <App model={model} actions={ledgerStore.actions} />;
+}
+
+createRoot(document.getElementById("app")).render(
+  <ErrorBoundary>
     <MotionConfig reducedMotion="user">
-      <App model={model} actions={actions} />
-    </MotionConfig>,
-  ),
+      <LazyMotion features={domMax} strict>
+        <Ledger />
+      </LazyMotion>
+    </MotionConfig>
+  </ErrorBoundary>,
 );

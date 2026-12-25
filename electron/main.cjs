@@ -1,8 +1,14 @@
 const path = require("node:path");
-const { app, BrowserWindow, Menu, shell } = require("electron");
-const { windowOptions, externalUrl } = require("./window.cjs");
+const { pathToFileURL } = require("node:url");
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain, screen } = require("electron");
+const { windowOptions, externalUrl, restoredSize, editMenu } = require("./window.cjs");
+const { dataDirectory, readText, atomicWrite } = require("./storage.cjs");
+const { registerLedgerIpc } = require("./ipc.cjs");
 
 app.setName(windowOptions.title);
+const entry = path.join(__dirname, "..", "dist", "index.html");
+const folder = dataDirectory(app.getPath("userData"), process.env.PORTABLE_EXECUTABLE_DIR);
+const windowFile = path.join(folder, "window.json");
 let mainWindow;
 
 function showWindow() {
@@ -13,8 +19,24 @@ function showWindow() {
     return;
   }
 
-  const win = new BrowserWindow(windowOptions);
+  let saved;
+  try {
+    saved = JSON.parse(readText(windowFile));
+  } catch (error) {
+    console.warn("无法读取窗口大小", error);
+  }
+  const size = restoredSize(saved, screen.getPrimaryDisplay().workAreaSize);
+  const win = new BrowserWindow({ ...windowOptions, ...size });
   mainWindow = win;
+  if (saved?.maximized === true) win.maximize();
+  win.on("close", () => {
+    try {
+      const { width, height } = win.getNormalBounds();
+      atomicWrite(windowFile, JSON.stringify({ width, height, maximized: win.isMaximized() }));
+    } catch (error) {
+      console.warn("无法保存窗口大小", error);
+    }
+  });
   win.on("closed", () => {
     mainWindow = null;
   });
@@ -25,7 +47,11 @@ function showWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  win.webContents.on("context-menu", (_event, params) => {
+    const items = editMenu(params);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  win.loadFile(entry);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -34,6 +60,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", showWindow);
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    registerLedgerIpc({ ipcMain, dialog }, () => mainWindow, folder, pathToFileURL(entry).href);
     showWindow();
     app.on("activate", showWindow);
   });

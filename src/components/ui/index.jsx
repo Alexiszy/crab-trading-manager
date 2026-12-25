@@ -1,7 +1,6 @@
-import { useId, useRef, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { useEffect, useId, useRef, useState } from "react";
+import { m as motion, useReducedMotion } from "motion/react";
 import clsx from "clsx";
-import { twMerge } from "tailwind-merge";
 
 export const spring = { type: "spring", stiffness: 410, damping: 33 };
 export function AnimatedTabs({ items, value, onChange, accounts = false }) {
@@ -54,14 +53,19 @@ export function SlidingNumber({ children }) {
 
 export function SpotlightCard({ className, children, ...props }) {
   const reduced = useReducedMotion();
+  const frame = useRef(null);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
   function track({ clientX, clientY, currentTarget }) {
-    const rect = currentTarget.getBoundingClientRect();
-    currentTarget.style.setProperty("--spot", `${clientX - rect.left}px ${clientY - rect.top}px`);
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const rect = currentTarget.getBoundingClientRect();
+      currentTarget.style.setProperty("--spot", `${clientX - rect.left}px ${clientY - rect.top}px`);
+    });
   }
   return (
     <section
       {...props}
-      className={twMerge(clsx("card min-w-0", className))}
+      className={clsx("card min-w-0", className)}
       onPointerMove={reduced ? undefined : track}
     >
       {children}

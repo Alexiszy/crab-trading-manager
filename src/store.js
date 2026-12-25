@@ -1,58 +1,71 @@
-const STORAGE_KEY = "crab-trade-ledger-v1";
+export const STORAGE_KEY = "crab-trade-ledger-v1";
 const CORRUPT_KEY = "crab-trade-ledger-corrupt";
+export const LAST_BACKUP_KEY = "crab-trade-last-backup";
 
-function readRaw(key) {
+export function browserStorage() {
   try {
-    return localStorage.getItem(key) ?? null;
+    return globalThis.localStorage;
   } catch {
     return null;
   }
 }
 
-export function loadRaw() {
-  return readRaw(STORAGE_KEY);
-}
-
-export function loadCorruptRaw() {
-  return readRaw(CORRUPT_KEY);
-}
-
-export function saveCorruptRaw(raw) {
+function readRaw(key, storage) {
   try {
-    localStorage.setItem(CORRUPT_KEY, raw);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function saveState(state) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const LAST_BACKUP_KEY = "crab-trade-last-backup";
-
-export function loadLastBackup(storage) {
-  try {
-    const date = (storage ?? globalThis.localStorage).getItem(LAST_BACKUP_KEY);
-    return date && Number.isFinite(Date.parse(date)) ? date : null;
+    return storage?.getItem(key) ?? null;
   } catch {
     return null;
   }
 }
 
-export function saveLastBackup(date, storage) {
+function writeRaw(key, raw, storage) {
   try {
-    (storage ?? globalThis.localStorage).setItem(LAST_BACKUP_KEY, date);
+    storage.setItem(key, raw);
     return true;
   } catch {
     return false;
   }
+}
+
+// A missing desktop file and a read error must never be treated alike.
+export function loadRaw(storage = browserStorage(), desktop = globalThis.crabDesktop) {
+  return desktop ? desktop.loadLedger() : storage?.getItem(STORAGE_KEY) ?? null;
+}
+
+export function loadCorruptRaw(storage = browserStorage()) {
+  return readRaw(CORRUPT_KEY, storage);
+}
+
+export function saveCorruptRaw(raw, storage = browserStorage()) {
+  return writeRaw(CORRUPT_KEY, raw, storage);
+}
+
+// Compare the exact document read at startup or at the last sync, including
+// legacy files that do not yet have a timestamp.
+export function saveState(next, expected, storage = browserStorage(), desktop = globalThis.crabDesktop) {
+  try {
+    const raw = typeof next === "string" ? next : JSON.stringify(next);
+    if (desktop) return desktop.saveLedger(raw, expected);
+    if (expected !== undefined && loadRaw(storage, null) !== expected) return "conflict";
+    return writeRaw(STORAGE_KEY, raw, storage);
+  } catch {
+    return false;
+  }
+}
+
+export function loadLastBackup(storage = browserStorage()) {
+  const date = readRaw(LAST_BACKUP_KEY, storage);
+  return date && Number.isFinite(Date.parse(date)) ? date : null;
+}
+
+export function saveLastBackup(date, storage = browserStorage()) {
+  return writeRaw(LAST_BACKUP_KEY, date, storage);
+}
+
+export function backupReminder(modified, backup, hasRecords, now = Date.now()) {
+  if (!backup) return hasRecords || modified ? "尚未备份，请导出账本" : "";
+  if (modified && Date.parse(modified) > Date.parse(backup)) return "上次备份后有新改动";
+  return now - Date.parse(backup) > 7 * 86400000 ? "已超过 7 天未备份" : "";
 }
 
 export function confirmsClear(value) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import vite from "../vite.config.js";
 import desktop from "../electron/window.cjs";
 
@@ -52,6 +53,37 @@ test("the desktop window isolates the renderer and preserves the app title and d
   assert.equal(webPreferences.contextIsolation, true);
   assert.equal(webPreferences.nodeIntegration, false);
   assert.equal(webPreferences.sandbox, true);
+  assert.equal(webPreferences.preload, fileURLToPath(new URL("electron/preload.cjs", root)));
+  assert.ok(statSync(webPreferences.preload).isFile());
+});
+
+test("the page permits offline scripts, styles and Vite HMR without allowing inline scripts", () => {
+  const html = readFileSync(new URL("index.html", root), "utf8");
+  const policy = html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
+  assert.match(policy, /default-src 'none'/);
+  assert.match(policy, /script-src 'self';/);
+  assert.match(policy, /style-src 'self' 'unsafe-inline'/);
+  assert.match(policy, /connect-src 'self'.*ws:\/\/127\.0\.0\.1:47231/);
+  assert.match(policy, /base-uri 'none'/);
+  assert.doesNotMatch(policy, /unsafe-eval/);
+});
+
+test("restoring saved window bounds stays within the display and cannot override isolation", () => {
+  const area = { width: 1500, height: 900 };
+  assert.deepEqual(desktop.restoredSize(null, area), { width: 1200, height: 800 });
+  assert.deepEqual(desktop.restoredSize({ width: 1140, height: 730 }, area), { width: 1140, height: 730 });
+  assert.deepEqual(desktop.restoredSize({ width: 9999, height: 1, webPreferences: {} }, area),
+    { width: 1500, height: 600 });
+});
+
+test("context menus distinguish selected text from editable fields and respect clipboard flags", () => {
+  const editFlags = { canCut: false, canCopy: true, canPaste: true, canSelectAll: true };
+  const roles = (items) => items.map(({ role }) => role).filter(Boolean);
+  assert.deepEqual(desktop.editMenu({}), []);
+  assert.deepEqual(roles(desktop.editMenu({ selectionText: "名字", editFlags })), ["copy", "selectAll"]);
+  const menu = desktop.editMenu({ isEditable: true, editFlags });
+  assert.deepEqual(roles(menu), ["cut", "copy", "paste", "selectAll"]);
+  assert.equal(menu[0].enabled, false);
 });
 
 test("only web URLs can be passed to the system browser", () => {

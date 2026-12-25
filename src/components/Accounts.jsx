@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { Printer } from "lucide-react";
+import { Copy, FileDown, Printer } from "lucide-react";
 import { formatDate, formatMoney, formatQty } from "../format.js";
 import { AnimatedTabs, SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
 import { Dates } from "./Filters.jsx";
+import { CostMethod } from "./Inventory.jsx";
 
 const tabs = [
   ["profit", "利润"],
@@ -18,8 +19,10 @@ function Range({ model: m, actions }) {
   function submit(e) {
     e.preventDefault();
     flushSync(() => actions.setRange(range, statement ? customer : undefined));
-    if (e.nativeEvent.submitter?.id === "print-statement" && document.querySelector(".statement"))
-      window.print();
+    if (!statement || !document.querySelector(".statement")) return;
+    const button = e.nativeEvent.submitter?.id;
+    if (button === "print-statement") window.print();
+    if (button === "copy-statement" || button === "pdf-statement") actions.shareStatement(button === "pdf-statement");
   }
   return (
     <Card className="range-card">
@@ -36,8 +39,8 @@ function Range({ model: m, actions }) {
               onChange={(e) => actions.selectCustomer(e.target.value)}
             >
               <option value="">请选择客户</option>
-              {m.customers.map((name) => (
-                <option key={name}>{name}</option>
+              {m.statementCustomers.map((name) => (
+                <option key={name} value={name}>{name}</option>
               ))}
             </select>
           </label>
@@ -75,11 +78,30 @@ function Statement({ model: m }) {
     <section className="card statement">
       <div className="line">
         <h2>对账单 · {m.statementCustomer}</h2>
-        <Button type="submit" form="range-form" id="print-statement">
-          <Printer size={16} />
-          打印对账单
-        </Button>
+        <div className="screen-only flex flex-wrap gap-2">
+          <Button type="submit" form="range-form" id="copy-statement">
+            <Copy size={16} />复制微信对账单
+          </Button>
+          {m.canExportPdf && (
+            <Button type="submit" form="range-form" id="pdf-statement">
+              <FileDown size={16} />导出 PDF
+            </Button>
+          )}
+          <Button type="submit" form="range-form" id="print-statement">
+            <Printer size={16} />
+            打印对账单
+          </Button>
+        </div>
       </div>
+      {m.statementStatus && (
+        <div className="screen-only" role="status">
+          <p className={m.statementStatus.error ? "warn" : "ok"}>{m.statementStatus.message}</p>
+          {m.statementStatus.text && (
+            <textarea aria-label="微信对账单" className="w-full" rows={6} readOnly
+              value={m.statementStatus.text} onFocus={e => e.target.select()} />
+          )}
+        </div>
+      )}
       <p>{rangeLabel(m.range)}</p>
       <table aria-label="卖货明细">
         <thead>
@@ -131,7 +153,7 @@ function Statement({ model: m }) {
   );
 }
 
-function Profit({ a }) {
+function Profit({ a, actions, costMethod }) {
   const metrics = [
     ["revenue", "销售收入", "这段时间卖货的货款"],
     ["cogs", "卖出成本", "卖掉的部分，按平均进价"],
@@ -162,11 +184,9 @@ function Profit({ a }) {
         ))}
       </section>
       <div>
-        <p className="hint" data-testid="profit-method">
-          同一规格用全部按斤进货金额除以进货斤数得到平均进价，毛利只扣掉卖掉的和损耗的成本，库存里的蟹不扣。
-        </p>
+        <CostMethod actions={actions} costMethod={costMethod} />
         <p data-testid="stat-spending" data-value={a.purchaseSpending}>
-          这段时间进货一共花了 <strong>{formatMoney(a.purchaseSpending)}</strong>
+          这段时间进货金额合计 <strong>{formatMoney(a.purchaseSpending)}</strong>
           。还没卖掉的蟹留在库存里，不从毛利里扣。
         </p>
       </div>
@@ -188,6 +208,10 @@ function Profit({ a }) {
             >
               <h3>{r.customer}</h3>
               {r.saleCount} 笔还没结清<strong className="warn">还欠 {formatMoney(r.owed)}</strong>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => actions.openCustomerSales(r.customer, true)}>去核销</Button>
+                <Button onClick={() => actions.openStatement(r.customer)}>查看对账单</Button>
+              </div>
             </article>
           ))
         ) : (
@@ -197,12 +221,18 @@ function Profit({ a }) {
     </>
   );
 }
-function Contacts({ a, customers }) {
+function Contacts({ a, customers, actions }) {
   const rows = customers ? a.customerTotals : a.supplierTotals;
   return (
     <Card>
       <h2>{customers ? "每位客户" : "每位供货人"}</h2>
-      <p className="hint">{customers ? "一共买了多少、付了多少、还欠多少" : "这段时间向他进了多少钱的货"}</p>
+      {customers ? <p className="hint">一共买了多少、付了多少、还欠多少</p> : (
+        <p className="summary flex-wrap">
+          <span>进货合计 {formatMoney(a.purchaseSpending)}</span>
+          <span>已付 {formatMoney(a.supplierPaid)}</span>
+          <strong>应付合计 {formatMoney(a.supplierOwed)}</strong>
+        </p>
+      )}
       {!rows.length &&
         (customers
           ? "这段时间没有卖货。记一笔卖货之后，这里会按客户分开算。"
@@ -218,9 +248,15 @@ function Contacts({ a, customers }) {
             data-paid={r.paid}
             data-owed={r.owed}
           >
-            <h3>
-              {r.customer} <small>{r.saleCount} 笔卖货</small>
-            </h3>
+            <div className="line">
+              <h3>{r.customer} <small>{r.saleCount} 笔卖货</small></h3>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => actions.openCustomerSales(r.customer, r.owed > 0)}>
+                  {r.owed > 0 ? "去核销" : "查看卖货"}
+                </Button>
+                <Button onClick={() => actions.openStatement(r.customer)}>查看对账单</Button>
+              </div>
+            </div>
             <dl>
               <div>
                 <dt>一共买了</dt>
@@ -247,6 +283,8 @@ function Contacts({ a, customers }) {
           >
             <h3>{r.supplier}</h3>
             {r.purchaseCount} 笔进货<strong>进货金额 {formatMoney(r.spent)}</strong>
+            <span>已付 {formatMoney(r.paid)}</span>
+            <strong className={r.owed > 0 ? "warn" : "ok"}>还欠 {formatMoney(r.owed)}</strong>
           </article>
         ),
       )}
@@ -261,9 +299,9 @@ export function Accounts({ model: m, actions }) {
       {m.accountsView === "statement" ? (
         <Statement model={m} />
       ) : m.accountsView === "profit" ? (
-        <Profit a={m.accounts} />
+        <Profit a={m.accounts} actions={actions} costMethod={m.costMethod} />
       ) : (
-        <Contacts a={m.accounts} customers={m.accountsView === "customers"} />
+        <Contacts a={m.accounts} actions={actions} customers={m.accountsView === "customers"} />
       )}
     </>
   );

@@ -37,20 +37,23 @@ const outsideLedgerRules = [
   },
 ];
 
-const stateWriters = [
-  {
-    selector: "Program > :not(FunctionDeclaration) :matches(CallExpression[callee.name='saveState'], AssignmentExpression[left.name='state'])",
-    message: "Persist and swap state only through commitState() in src/main.js.",
+// Check the nearest function even when a controller is nested in a store factory.
+const stateWriters = {
+  create(context) {
+    function check(node) {
+      const owner = context.sourceCode.getAncestors(node).reverse().find((ancestor) =>
+        ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(ancestor.type),
+      );
+      if (owner?.type !== "FunctionDeclaration" || owner.id?.name !== "commitState") {
+        context.report({ node, message: "Persist and swap state only through commitState() in src/main.js." });
+      }
+    }
+    return {
+      "CallExpression[callee.name='saveState']": check,
+      "AssignmentExpression[left.name='state']": check,
+    };
   },
-  {
-    selector: ":not(FunctionDeclaration[id.name='commitState']) > BlockStatement CallExpression[callee.name='saveState']",
-    message: "Persist and swap state only through commitState() in src/main.js.",
-  },
-  {
-    selector: ":not(FunctionDeclaration[id.name='commitState']) > BlockStatement AssignmentExpression[left.name='state']",
-    message: "Persist and swap state only through commitState() in src/main.js.",
-  },
-];
+};
 
 const displayParsing = {
   selector: "ImportSpecifier[imported.name=/^(parseIsoDate|isIsoDate)$/]",
@@ -85,11 +88,15 @@ export default [
   },
   {
     files: ["src/**/*.{js,jsx}"],
-    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters] },
+    plugins: { ledger: { rules: { "state-writers": stateWriters } } },
+    rules: {
+      "ledger/state-writers": "error",
+      "no-restricted-syntax": ["error", ...outsideLedgerRules],
+    },
   },
   {
-    files: ["src/**/*.jsx", "src/view.js", "src/components/**/*.js"],
-    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, ...stateWriters, displayParsing] },
+    files: ["src/**/*.jsx", "src/components/**/*.js"],
+    rules: { "no-restricted-syntax": ["error", ...outsideLedgerRules, displayParsing] },
   },
   {
     files: ["src/ledger.js"],

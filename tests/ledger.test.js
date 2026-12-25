@@ -27,7 +27,7 @@ import { createServer } from "vite";
 
 async function renderLedger(scenario) {
   const server = await createServer({
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
   try {
@@ -47,6 +47,13 @@ async function renderLedger(scenario) {
 const sample = () => sampleData();
 const ledgerKey = "crab-trade-ledger-v1";
 const corruptKey = "crab-trade-ledger-corrupt";
+
+function storedBook(raw) {
+  const { lastModified, lastPayment, ...book } = JSON.parse(raw);
+  assert.ok(Number.isFinite(Date.parse(lastModified)));
+  assert.equal(lastPayment, "unpaid");
+  return book;
+}
 
 function mockLedgerStorage(t, raw = null) {
   const items = new Map([[ledgerKey, raw]]);
@@ -136,7 +143,7 @@ test("sample and backup replacement wait for confirmation, even when a file fini
 
   loadSample();
   acceptConfirm();
-  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), sample());
+  assert.deepEqual(storedBook(storage.getItem(ledgerKey)), sample());
   assert.equal(app.model.ledgerRevision, 1);
 
   await importBackup(file);
@@ -148,7 +155,7 @@ test("sample and backup replacement wait for confirmation, even when a file fini
 
   await importBackup(file);
   acceptConfirm();
-  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), original);
+  assert.deepEqual(storedBook(storage.getItem(ledgerKey)), original);
   assert.equal(app.model.ledgerRevision, 2);
   assert.equal(app.model.confirm, null);
   assert.match(app.model.dataMessage, /已导入 6 笔进货、0 笔卖货/);
@@ -222,7 +229,7 @@ test("boot quarantines damaged text before writes and keeps the original downloa
   assert.deepEqual(app.model.purchases, []);
 
   app.actions.loadSample();
-  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), sample());
+  assert.deepEqual(storedBook(storage.getItem(ledgerKey)), sample());
   app.actions.clearAll();
   app.actions.typeClear("清空");
   app.actions.submitClear();
@@ -595,7 +602,7 @@ test("losses reduce stock and their average cost reduces profit", () => {
   assert.equal(accounts.revenue, 144);
   assert.equal(accounts.profit, 4);
   assert.deepEqual(accounts.customerTotals, [{ customer: "张记", bought: 144, paid: 48, owed: 96, saleCount: 1 }]);
-  assert.deepEqual(accounts.supplierTotals, [{ supplier: "老王", spent: 280, purchaseCount: 1 }]);
+  assert.deepEqual(accounts.supplierTotals, [{ supplier: "老王", spent: 280, paid: 280, owed: 0, purchaseCount: 1 }]);
 });
 
 test("a date range still uses the average of every purchase, and only counts events inside the range", () => {
@@ -626,7 +633,7 @@ test("a date range still uses the average of every purchase, and only counts eve
   assert.equal(early.purchaseSpending, 100);
   assert.equal(early.profit, -20);
   assert.deepEqual(early.customerTotals, []);
-  assert.deepEqual(early.supplierTotals, [{ supplier: "老王", spent: 100, purchaseCount: 1 }]);
+  assert.deepEqual(early.supplierTotals, [{ supplier: "老王", spent: 100, paid: 100, owed: 0, purchaseCount: 1 }]);
 });
 
 test("each outgoing line is rounded to the cent before the loss total is added up", () => {
@@ -672,8 +679,8 @@ test("old backups without losses or contact lists still import, and record names
   const result = normalizeState(old);
   assert.equal(result.ok, true);
   assert.equal(result.data.version, 2);
-  assert.deepEqual(result.data.purchases, [{ ...old.purchases[0], supplier: "老王" }]);
-  assert.deepEqual(result.data.sales, [{ ...old.sales[0], customer: "张记" }]);
+  assert.deepEqual(result.data.purchases, [{ ...old.purchases[0], supplier: "老王", amountPaid: 10, note: "" }]);
+  assert.deepEqual(result.data.sales, [{ ...old.sales[0], customer: "张记", note: "" }]);
   assert.deepEqual(result.data.losses, []);
   assert.deepEqual(result.data.suppliers, ["老王"]);
   assert.deepEqual(result.data.customers, ["张记"]);
@@ -940,8 +947,8 @@ test("all CSV files start with a UTF-8 BOM and include ledger rows with CSV esca
     assert.deepEqual([...Buffer.from(content, "utf8").subarray(0, 3)], [0xef, 0xbb, 0xbf]);
     assert.ok(content.endsWith("\r\n"));
   }
-  assert.match(purchase, /"老王,""鲜蟹""",2026-11-18,公蟹4两,100,只,42,4200\r\n/);
-  assert.match(sale, /城南饭店,2026-11-24,公蟹5两,10,斤,240,2400,1000,1400\r\n/);
+  assert.match(purchase, /"老王,""鲜蟹""",2026-11-18,公蟹4两,100,只,42,4200,4200,0,\r\n/);
+  assert.match(sale, /城南饭店,2026-11-24,公蟹5两,10,斤,240,2400,1000,1400,\r\n/);
   assert.match(loss, /2026-11-23,公蟹4两,4,斤,"运输\n破了""箱"""\r\n/);
   assert.match(loss, /,'=1\+1\r\n/);
   assert.equal(ledgerCsv(emptyState(), "loss"), "\uFEFF日期,规格,数量,单位,备注\r\n");
@@ -1165,12 +1172,14 @@ test("inventory totals subtract losses and flag an oversold spec even with posit
     { spec: first.spec, remaining: -0.125, level: "negative" },
     { spec: second.spec, remaining: 6, level: "low" },
   ]);
-  assert.deepEqual(inventory.totals, { purchased: 12.125, sold: 5, lost: 1.25, remaining: 5.875 });
+  assert.deepEqual(inventory.totals, {
+    purchased: 12.125, sold: 5, lost: 1.25, remaining: 5.875, value: 0, lossRate: 1.25 / 12.125,
+  });
   assert.equal(inventory.oversold, true);
   assert.equal(inventory.legacyCount, 3);
   assert.deepEqual(inventorySummary([legacy], [], []), {
     rows: [],
-    totals: { purchased: 0, sold: 0, lost: 0, remaining: 0 },
+    totals: { purchased: 0, sold: 0, lost: 0, remaining: 0, value: 0, lossRate: null },
     oversold: false,
     legacyCount: 1,
   });
@@ -1216,7 +1225,7 @@ test("clear all requires exact confirmation and preserves saved names and specs"
   typeClear("清空");
   submit();
   assert.equal(dialogOpen(), false);
-  assert.deepEqual(JSON.parse(stored), { ...original, purchases: [], sales: [], losses: [] });
+  assert.deepEqual(storedBook(stored), { ...original, purchases: [], sales: [], losses: [] });
   assert.match(app.html, /已经清空/);
   open();
   assert.equal(dialogOpen(), false);

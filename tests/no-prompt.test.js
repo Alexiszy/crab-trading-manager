@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
-test("desktop and browser sources avoid Electron's unsupported prompt API", () => {
+test("desktop and browser sources use in-page dialogs instead of native prompt or confirm", () => {
   const root = new URL("../", import.meta.url);
   const files = ["index.html"];
   for (const dir of ["src", "electron"]) {
@@ -11,6 +11,10 @@ test("desktop and browser sources avoid Electron's unsupported prompt API", () =
     }
   }
   for (const file of files) {
-    assert.doesNotMatch(readFileSync(new URL(file, root), "utf8"), /\bprompt\s*\(|\bwindow\s*\.\s*prompt\b/, file);
+    assert.doesNotMatch(
+      readFileSync(new URL(file, root), "utf8"),
+      /\b(?:prompt|confirm)\s*\(|\b(?:window|globalThis)\s*\.\s*(?:prompt|confirm)\b/,
+      file,
+    );
   }
 });

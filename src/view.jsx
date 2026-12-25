@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { motion } from "motion/react";
 import {
   PackagePlus,
@@ -30,18 +30,21 @@ const tabs = [
 ];
 const labels = { purchase: "进货", sale: "卖货", loss: "损耗" };
 
-function ClearDialog({ clear, actions }) {
+function ConfirmDialog({ id = "confirm", title, message, confirmLabel, onSubmit, onCancel, children }) {
   const ref = useRef(null);
-  useEffect(() => {
-    ref.current.showModal();
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    // Close while the dialog is still mounted so the browser can restore focus.
+    return () => dialog.close();
   }, []);
   return (
     <dialog
-      id="clear-dialog"
+      id={id + "-dialog"}
       ref={ref}
-      onCancel={actions.cancelClear}
-      aria-labelledby="clear-title"
-      aria-describedby="clear-description"
+      onCancel={onCancel}
+      aria-labelledby={id + "-title"}
+      aria-describedby={id + "-description"}
     >
       <motion.form
         initial={{ scale: 0.96, y: 12 }}
@@ -49,38 +52,57 @@ function ClearDialog({ clear, actions }) {
         transition={spring}
         onSubmit={(e) => {
           e.preventDefault();
-          actions.submitClear();
-          ref.current.querySelector("input").focus();
+          onSubmit();
         }}
       >
-        <h2 id="clear-title">清空全部</h2>
-        <p id="clear-description">
-          清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。
-        </p>
-        <label>
-          请输入「清空」
-          <input
-            id="clear-input"
-            autoComplete="off"
-            autoFocus
-            aria-describedby="clear-error"
-            value={clear.value}
-            onChange={(e) => actions.typeClear(e.target.value)}
-          />
-        </label>
-        <p id="clear-error" className="warn" role="alert">
-          {clear.error}
-        </p>
+        <h2 id={id + "-title"}>{title}</h2>
+        <p id={id + "-description"}>{message}</p>
+        {children}
         <div className="flex justify-end gap-2">
-          <Button onClick={actions.cancelClear}>取消</Button>
+          <Button onClick={onCancel}>取消</Button>
           <Button type="submit" className="primary">
-            确认清空
+            {confirmLabel}
           </Button>
         </div>
       </motion.form>
     </dialog>
   );
 }
+
+function ClearDialog({ clear, actions }) {
+  const input = useRef(null);
+  useEffect(() => {
+    if (clear.error) input.current?.focus();
+  }, [clear]);
+  return (
+    <ConfirmDialog
+      id="clear"
+      title="清空全部"
+      message="清空进货、卖货和损耗，无法撤销。客户、供货人和规格会保留。请输入「清空」确认。"
+      confirmLabel="确认清空"
+      onSubmit={actions.submitClear}
+      onCancel={actions.cancelClear}
+    >
+      <label>
+        请输入「清空」
+        <input
+          ref={input}
+          id="clear-input"
+          autoComplete="off"
+          autoFocus
+          aria-invalid={!!clear.error}
+          aria-describedby="clear-error"
+          value={clear.value}
+          onChange={(e) => actions.typeClear(e.target.value)}
+        />
+      </label>
+      <p id="clear-error" className="warn" role="alert">
+        {clear.error}
+      </p>
+    </ConfirmDialog>
+  );
+}
+
 function Data({ model: m, actions }) {
   const status = useRef(null);
   useEffect(() => {
@@ -101,6 +123,12 @@ function Data({ model: m, actions }) {
           <Download />
           导出备份
         </Button>
+        {m.hasCorruptData && (
+          <Button id="export-corrupt" onClick={actions.exportCorruptRaw}>
+            <Download />
+            下载原始损坏数据
+          </Button>
+        )}
         <label className="file-btn">
           <Upload />
           导入备份
@@ -174,6 +202,11 @@ export function App({ model: m, actions }) {
         </div>
       </header>
       <AnimatedTabs items={tabs} value={m.tab} onChange={actions.setTab} />
+      {m.quarantinePending && (
+        <p className="status status-bad" role="alert">
+          原始数据未能单独保存，已暂停写入以免覆盖。请先<a href="#export-corrupt">下载原始损坏数据</a>，离开前也请导出新账本备份。
+        </p>
+      )}
       {m.message && (
         <p id="status" className={"status status-" + m.messageTone} role="status">
           {m.message}
@@ -197,6 +230,15 @@ export function App({ model: m, actions }) {
       </main>
       <Legacy {...props} />
       <Data {...props} />
+      {m.confirm && (
+        <ConfirmDialog
+          title={m.confirm.title}
+          message={m.confirm.message}
+          confirmLabel={m.confirm.confirmLabel}
+          onSubmit={actions.acceptConfirm}
+          onCancel={actions.cancelConfirm}
+        />
+      )}
       {m.clear && <ClearDialog clear={m.clear} actions={actions} />}
     </div>
   );

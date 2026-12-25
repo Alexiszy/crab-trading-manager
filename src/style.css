@@ -510,6 +510,13 @@ dialog::backdrop {
   background: #2d211d66;
   backdrop-filter: blur(4px);
 }
+#confirm-description {
+  white-space: pre-line;
+}
+dialog button:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 3px;
+}
 dialog h2,
 .line h2 {
   margin: 0;

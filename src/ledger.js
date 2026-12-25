@@ -480,9 +480,22 @@ function collectSpecs(rawSpecs, purchases, sales, losses) {
   return [...specs];
 }
 
+export function newId() {
+  const id = globalThis.crypto?.randomUUID?.();
+  if (id) return id;
+  if (!globalThis.crypto?.getRandomValues) {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+  // Non-secure HTTP contexts can provide random bytes but no randomUUID.
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function cleanId(id) {
-  const value = text(id);
-  return value || crypto.randomUUID();
+  return text(id) || newId();
 }
 
 export function parseIsoDate(value) {
@@ -542,27 +555,42 @@ export function customerStatement(sales, customer, range = {}) {
   };
 }
 
-export function ledgerCsv(state, kind, filter = {}) {
+export function byRecent(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
+export function ledgerCsv(state, kind, filter, legacyFilter) {
+  return ledgerCsvFile(state, kind, filter, legacyFilter).content;
+}
+
+export function ledgerCsvFile(state, kind, filter, legacyFilter) {
+  const select = (records) => [
+    ...filterRecords(records.filter(isWeighed), filter),
+    ...filterRecords(records.filter(isLegacyCount), legacyFilter),
+  ].sort(byRecent);
   const header = ["日期", "规格", "数量", "单位"];
   const common = (row) => [row.date, row.spec, row.quantity, row.unit];
   switch (kind) {
     case "purchase":
-      return csv(["供货人", ...header, "单价（元）", "金额（元）"], filterRecords(state.purchases, filter).map((row) =>
+      return csv(["供货人", ...header, "单价（元）", "金额（元）"], select(state.purchases).map((row) =>
         [row.supplier, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice)],
       ));
     case "sale":
-      return csv(["客户", ...header, "单价（元）", "金额（元）", "已收（元）", "还欠（元）"], filterRecords(state.sales, filter).map((row) =>
+      return csv(["客户", ...header, "单价（元）", "金额（元）", "已收（元）", "还欠（元）"], select(state.sales).map((row) =>
         [row.customer, ...common(row), row.unitPrice, lineTotal(row.quantity, row.unitPrice), receivedOf(row), amountOwed(row)],
       ));
     case "loss":
-      return csv([...header, "备注"], filterRecords(state.losses, filter).map((row) => [...common(row), row.note]));
+      return csv([...header, "备注"], select(state.losses).map((row) => [...common(row), row.note]));
     default:
       throw new Error(`未知记录: ${kind}`);
   }
 }
 
 function csv(header, rows) {
-  return "\uFEFF" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  const content = "\uFEFF" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  return { content, count: rows.length };
 }
 
 function csvCell(value) {

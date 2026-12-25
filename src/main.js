@@ -1,10 +1,11 @@
 import { formatDate, formatMoney, formatQty, todayISO } from "./format.js";
 import {
   allocatedCost,
+  byRecent,
   computeAccounts,
   customerStatement,
   filterRecords,
-  ledgerCsv,
+  ledgerCsvFile,
   emptyState,
   lineTotal,
   JIN,
@@ -13,6 +14,7 @@ import {
   isWeighed,
   inventorySummary,
   monthlyStats,
+  newId,
   normalizeState,
   replaceRecord,
   roundMoney,
@@ -22,7 +24,15 @@ import {
   sumMoney,
   withLossCosts,
 } from "./ledger.js";
-import { loadRaw, saveState, loadLastBackup, saveLastBackup, confirmsClear } from "./store.js";
+import {
+  confirmsClear,
+  loadCorruptRaw,
+  loadLastBackup,
+  loadRaw,
+  saveCorruptRaw,
+  saveLastBackup,
+  saveState,
+} from "./store.js";
 
 let notify = () => {};
 
@@ -35,6 +45,7 @@ const view = {
   tab: "purchase",
   accountsView: "profit",
   editing: null,
+  confirm: null,
   form: null,
   range: { from: "", to: "" },
   filters: {},
@@ -45,20 +56,32 @@ const view = {
   messageTone: "info",
   flashId: null,
   lastBackup: loadLastBackup(),
+  corruptRaw: loadCorruptRaw(),
+  quarantinePending: false,
 };
 
 let state = boot();
 
 function boot() {
   const raw = loadRaw();
-  if (!raw) return emptyState();
-  const result = normalizeState(raw);
+  if (raw === null) return emptyState();
+  const result = readLedger(raw);
   if (!result.ok) {
-    view.message = "浏览器里有一份旧数据读不出来，先从空白账本开始。如果以前导出过备份，可以用「导入备份」找回。";
+    view.corruptRaw = raw;
+    view.quarantinePending = !saveCorruptRaw(raw);
+    view.message = "本地账本读不出来，暂时打开了空白账本。请到「数据」下载原始损坏数据，也可以用「导入备份」恢复账本。";
     view.messageTone = "bad";
     return emptyState();
   }
   return result.data;
+}
+
+function readLedger(raw) {
+  try {
+    return normalizeState(raw);
+  } catch {
+    return { ok: false, error: "账本数据格式异常，无法读取。" };
+  }
 }
 
 function buildModel() {
@@ -72,6 +95,7 @@ function buildModel() {
     ledgerRevision: view.ledgerRevision,
     error: view.error,
     clear: view.clear,
+    confirm: view.confirm,
     specDraft: view.specDraft ?? "",
     accountsView: view.accountsView,
     editing: view.editing,
@@ -83,6 +107,8 @@ function buildModel() {
     messageTone: view.messageTone,
     flashId: view.flashId,
     lastBackup: view.lastBackup ? todayISO(new Date(view.lastBackup)) : null,
+    hasCorruptData: view.corruptRaw !== null,
+    quarantinePending: view.quarantinePending,
     dataMessage: view.dataMessage,
     dataMessageTone: view.dataMessageTone,
     editRecord: view.editing && recordsFor(view.editing.type).find((row) => row.id === view.editing.id),
@@ -148,11 +174,38 @@ function setAccountsView(next) {
 }
 
 function exportCsv(kind) {
-  const filter = view.tab === "accounts" ? view.range : view.filters[kind];
-  const key = listKey(kind);
-  const legacyMatches = new Set(filterRecords(state[key].filter(isLegacyCount), view.filters.legacy));
-  const records = state[key].filter((row) => isWeighed(row) || legacyMatches.has(row));
-  download(ledgerCsv({ ...state, [key]: records }, kind, filter), "text/csv;charset=utf-8", `${labelFor(kind)}-${todayISO()}.csv`);
+  const label = labelFor(kind);
+  const accounts = view.tab === "accounts";
+  const filter = accounts ? view.range : view.filters[kind] ?? {};
+  const legacyFilter = view.filters.legacy ?? {};
+  const filters = [[accounts ? "账目" : `${label}记录`, filter]];
+  if (recordsFor(kind).some(isLegacyCount)) filters.push(["待补录旧记录", legacyFilter]);
+
+  const scopes = [];
+  let filtered = false;
+  for (const [source, { query, from, to }] of filters) {
+    if ((from && !isIsoDate(from)) || (to && !isIsoDate(to))) {
+      setDataMessage(`${source}的筛选日期无效，请重新选择后再导出。`, "bad");
+      return;
+    }
+    if (from && to && from > to) {
+      setDataMessage(`${source}的开始日期不能晚于结束日期，请调整后再导出。`, "bad");
+      return;
+    }
+    const parts = [];
+    if (query?.trim()) parts.push(`关键词「${query.trim()}」`);
+    if (from) parts.push(`从${formatDate(from)}`);
+    if (to) parts.push(`到${formatDate(to)}`);
+    if (parts.length) filtered = true;
+    scopes.push(`${source}（${parts.join("，") || "全部"}）`);
+  }
+
+  const { content, count } = ledgerCsvFile(state, kind, filter, legacyFilter);
+  download(content, "text/csv;charset=utf-8", `${label}-${todayISO()}.csv`);
+  const summary = filtered
+    ? `已按当前筛选条件导出 ${count} 笔${label}。适用范围为${scopes.join("、")}。`
+    : `已导出全部 ${count} 笔${label}。`;
+  setDataMessage(summary, "good");
 }
 
 function filterList(kind, changes) {
@@ -224,46 +277,62 @@ function saveEntry() {
   }
 }
 
+function requestConfirm(options) {
+  view.confirm = options;
+  refresh();
+}
+
+function cancelConfirm() {
+  view.confirm = null;
+  refresh();
+}
+
+function acceptConfirm() {
+  if (!view.confirm) return;
+  const { onConfirm } = view.confirm;
+  view.confirm = null;
+  onConfirm();
+}
+
+function confirmStock(message, onConfirm) {
+  requestConfirm({ title: "库存不足", message, confirmLabel: "仍要保存", onConfirm });
+}
+
 function savePurchase(record) {
   const wasEditing = view.editing?.type === "purchase";
   const next = replaceRecord(state.purchases, record);
   const previous = wasEditing ? state.purchases.find((row) => row.id === record.id) : null;
-  if (previous && isWeighed(previous) && previous.spec !== record.spec && !confirmPurchaseStock(next, previous)) return;
-  if (!confirmPurchaseStock(next, record)) return;
-  commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
-}
-
-function confirmPurchaseStock(next, { spec, unit }) {
+  // When the spec changes, only the original spec can lose stock.
+  const { spec, unit } = previous && isWeighed(previous) ? previous : record;
   const change = stockChange(state, { ...state, purchases: next }, spec);
-  return !change?.warn ||
-    confirm(`这样记完，「${spec} / ${unit}」的库存会变成 ${formatQty(change.after)}。仍要保存吗？`);
+  const save = () => commitRecords("purchases", next, record, wasEditing ? "已保存修改。" : "已记下这笔进货。");
+  if (!change?.warn) return save();
+  confirmStock(`这样记完，「${spec} / ${unit}」的库存会变成 ${formatQty(change.after)}。仍要保存吗？`, save);
 }
 
 export function saveSale(record) {
   const wasEditing = view.editing?.type === "sale";
   const change = draftChange("sale", record);
-  if (change?.warn) {
-    const ok = confirm(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。账可以照记，请先核对有没有漏记进货。仍要保存吗？`);
-    if (!ok) return;
-  }
   const next = replaceRecord(state.sales, record);
-  commitRecords("sales", next, record, wasEditing ? "已保存修改。" : "已记下这笔卖货。");
+  const save = () => commitRecords("sales", next, record, wasEditing ? "已保存修改。" : "已记下这笔卖货。");
+  if (!change?.warn) return save();
+  confirmStock(`按目前库存，这笔卖出会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。请先核对有没有漏记进货。仍要保存吗？`, save);
 }
 
 function saveLoss(record) {
   const wasEditing = view.editing?.type === "loss";
   const change = draftChange("loss", record);
-  if (change?.warn) {
-    const ok = confirm(`按目前库存，这笔损耗会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。账可以照记。仍要保存吗？`);
-    if (!ok) return;
-  }
   const next = replaceRecord(state.losses, record);
-  commitRecords("losses", next, record, wasEditing ? "已保存修改。" : "已记下这笔损耗。");
+  const save = () => commitRecords("losses", next, record, wasEditing ? "已保存修改。" : "已记下这笔损耗。");
+  if (!change?.warn) return save();
+  confirmStock(`按目前库存，这笔损耗会让「${record.spec} / ${record.unit}」变成 ${formatQty(change.after)}。仍要保存吗？`, save);
 }
 
 /** The only writer of `state`. Returns false when the browser could not store it. */
 function commitState(next, { keepOnFailure = true } = {}) {
-  const saved = saveState(next);
+  // A smaller replacement might fit even when copying the original hit the quota.
+  if (view.quarantinePending) view.quarantinePending = !saveCorruptRaw(view.corruptRaw);
+  const saved = !view.quarantinePending && saveState(next);
   if (saved || keepOnFailure) state = next;
   return saved;
 }
@@ -322,7 +391,15 @@ function removeRecord(kind, id) {
   const who = kind === "purchase" ? record.supplier : kind === "sale" ? record.customer : "";
   const head = who ? `${who} 的这笔${noun}` : `这笔${noun}`;
   const question = `删除 ${formatDate(record.date)} ${head}（${detail}）？${note ? `\n${note}` : ""}`;
-  if (!confirm(question)) return;
+  requestConfirm({
+    title: `删除${noun}记录`,
+    message: question,
+    confirmLabel: "确认删除",
+    onConfirm: () => deleteRecord(kind, id),
+  });
+}
+
+function deleteRecord(kind, id) {
   const key = listKey(kind);
   const saved = commitState({ ...state, [key]: state[key].filter((row) => row.id !== id) });
   const deletingEditedRecord = view.editing?.id === id;
@@ -349,7 +426,16 @@ function startEdit(type, id) {
 }
 
 function loadSample() {
-  if (hasLedgerRecords() && !confirm("看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？")) return;
+  if (!hasLedgerRecords()) return applySample();
+  requestConfirm({
+    title: "载入示例账",
+    message: "看看示例会用样例账替换当前账本。还没备份的话，请先导出。要继续吗？",
+    confirmLabel: "载入示例",
+    onConfirm: applySample,
+  });
+}
+
+function applySample() {
   const saved = replaceLedger(sampleData());
   setDataMessage(
     saved ? "已填入示例账。里面有进货、卖货、一笔损耗，还有客户和供货人。这些是假数据，熟悉之后可以清空，再记自己的。" : "示例已经显示，但浏览器没能存下来。先别刷新。",
@@ -380,7 +466,7 @@ function typeClear(value) {
 function submitClear() {
   if (!view.clear) return;
   if (!confirmsClear(view.clear.value)) {
-    view.clear.error = "没有清空。请输入「清空」两个字再确认。";
+    view.clear = { ...view.clear, error: "没有清空。请输入「清空」两个字再确认。" };
     refresh();
     return;
   }
@@ -392,6 +478,12 @@ function clearLedger() {
   const specs = state.specs.length ? state.specs : emptyState().specs;
   const saved = replaceLedger({ ...emptyState(), specs, customers: state.customers, suppliers: state.suppliers });
   setDataMessage(saved ? "已经清空。可以开始记自己的账了。" : "页面上已清空，但浏览器没能存下来。先别刷新。", saved ? "info" : "bad", { keepForm: false });
+}
+
+function exportCorruptRaw() {
+  if (view.corruptRaw === null) return;
+  download(view.corruptRaw, "text/plain;charset=utf-8", `螃蟹账本-原始损坏数据-${todayISO()}.txt`);
+  setDataMessage("已开始下载原始损坏数据。", "info");
 }
 
 function exportBackup() {
@@ -432,13 +524,26 @@ async function importBackup(file) {
     setDataMessage("这个文件读不了。", "bad");
     return;
   }
-  const result = normalizeState(text);
+  const result = readLedger(text);
   if (!result.ok) {
     setDataMessage(result.error, "bad");
     return;
   }
-  if (hasLedgerRecords() && !confirm("导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？")) return;
-  const saved = replaceLedger(result.data);
+  if (view.confirm || view.clear) {
+    setDataMessage("还有操作等待确认。请先处理弹窗，再重新导入备份。", "bad");
+    return;
+  }
+  if (!hasLedgerRecords()) return applyBackup(result.data);
+  requestConfirm({
+    title: "导入备份",
+    message: "导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？",
+    confirmLabel: "确认导入",
+    onConfirm: () => applyBackup(result.data),
+  });
+}
+
+function applyBackup(data) {
+  const saved = replaceLedger(data);
   const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
   setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
 }
@@ -509,7 +614,7 @@ function buildRecord(kind, data) {
   const quantity = parseNumber(data.quantity);
   const editingId = view.editing?.type === kind ? view.editing.id : "";
   const record = {
-    id: editingId || crypto.randomUUID(),
+    id: editingId || newId(),
     date: data.date,
     spec: data.spec.trim(),
     quantity: roundQty(quantity),
@@ -704,19 +809,21 @@ function sumTotals(records) {
   return sumMoney(records.map((record) => lineTotal(record.quantity, record.unitPrice)));
 }
 
-function byRecent(a, b) {
-  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
-  return a.id < b.id ? 1 : -1;
-}
-
 function parseNumber(raw) {
-  const text = String(raw ?? "").trim().replace(/，/g, ".").replace(/,/g, "");
-  if (!/^\d+(\.\d*)?$/.test(text)) return null;
-  return Number(text.endsWith(".") ? text.slice(0, -1) : text);
+  const text = String(raw ?? "").trim()
+    .replace(/[０-９．，]+/g, (part) => part.normalize("NFKC"))
+    .replace(/。/g, ".");
+  // Validate grouping before removing commas so a typo like 12，5 cannot become 125.
+  if (text.includes(",") && !/^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/.test(text)) return null;
+  const decimal = text.replace(/,/g, "");
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(decimal)) return null;
+  const value = Number(decimal);
+  return Number.isFinite(value) ? value : null;
 }
 
 export const actions = {
   setTab, setAccountsView, filterList, setRange, selectCustomer, changeField, saveEntry, startEdit, cancelEdit,
-  removeRecord, typeSpec, addSpec, removeSpec, loadSample, exportBackup, importBackup, exportCsv,
+  removeRecord, typeSpec, addSpec, removeSpec, loadSample, exportBackup, exportCorruptRaw, importBackup, exportCsv,
   clearAll, cancelClear, typeClear, submitClear,
+  acceptConfirm, cancelConfirm,
 };

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import { formatDate, formatMoney, formatQty, formatMonth, formatMonthDay, quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
@@ -13,6 +14,7 @@ import {
   monthlyStats,
   ledgerCsv,
   lineTotal,
+  newId,
   normalizeState,
   replaceRecord,
   sampleData,
@@ -43,22 +45,113 @@ async function renderLedger(scenario) {
 }
 
 const sample = () => sampleData();
+const ledgerKey = "crab-trade-ledger-v1";
+const corruptKey = "crab-trade-ledger-corrupt";
 
-test("saving a sale with a text quantity warns when it exceeds stock", async (t) => {
-  const confirm = t.mock.fn(() => false);
-  const setItem = t.mock.fn();
-  const globals = {
-    localStorage: { getItem: () => JSON.stringify(sample()), setItem },
-    confirm,
+function mockLedgerStorage(t, raw = null) {
+  const items = new Map([[ledgerKey, raw]]);
+  const storage = {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: t.mock.fn((key, value) => items.set(key, value)),
   };
-  mockGlobals(t, globals);
+  mockGlobals(t, { localStorage: storage });
+  return storage;
+}
 
-  const { saveSale } = await import("../src/main.js");
-  saveSale({ id: "new-sale", spec: "母蟹4两", unit: "斤", quantity: "10" });
+test("overselling warns in a dialog, preserves a cancelled draft and only saves once on acceptance", async (t) => {
+  const storage = mockLedgerStorage(t, JSON.stringify(sample()));
+  const app = await renderLedger("oversell-sale");
+  const { setTab, changeField, saveEntry, cancelConfirm, acceptConfirm } = app.actions;
+  setTab("sale");
+  changeField("customer", "新客户");
+  changeField("spec", "母蟹4两");
+  changeField("quantity", "10");
+  changeField("unitPrice", "12");
+  saveEntry();
+  assert.match(app.html, /<dialog id="confirm-dialog"[^>]*aria-labelledby="confirm-title" aria-describedby="confirm-description"/);
+  assert.match(app.html, /库存不足.*母蟹4两 \/ 斤」变成 -8.*仍要保存/);
+  assert.equal(storage.setItem.mock.callCount(), 0);
+  cancelConfirm();
+  assert.doesNotMatch(app.html, /<dialog/);
+  assert.equal(app.model.form.quantity, "10");
+  assert.equal(app.model.customers.includes("新客户"), false);
+  assert.equal(storage.setItem.mock.callCount(), 0);
 
-  assert.equal(confirm.mock.callCount(), 1);
-  assert.match(confirm.mock.calls[0].arguments[0], /母蟹4两 \/ 斤」变成 -8/);
-  assert.equal(setItem.mock.callCount(), 0);
+  saveEntry();
+  acceptConfirm();
+  acceptConfirm();
+  assert.equal(storage.setItem.mock.callCount(), 1);
+  assert.equal(JSON.parse(storage.getItem(ledgerKey)).sales.at(-1).customer, "新客户");
+  assert.equal(app.model.form.quantity, "");
+  assert.equal(app.model.confirm, null);
+});
+
+test("changing or deleting a purchase warns about the original spec, and a loss warns before saving", async (t) => {
+  const storage = mockLedgerStorage(t, JSON.stringify(sample()));
+  const app = await renderLedger("stock-confirmations");
+  const { changeField, saveEntry, acceptConfirm, cancelConfirm } = app.actions;
+  app.actions.removeRecord("purchase", "p1");
+  assert.match(app.model.confirm.message, /阳澄湖老王.*进货.*\n删掉之后，「公蟹4两」会变成 -50 斤/);
+  cancelConfirm();
+
+  app.actions.startEdit("purchase", "p1");
+  changeField("spec", "母蟹4两");
+  saveEntry();
+  assert.match(app.model.confirm.message, /公蟹4两 \/ 斤」的库存会变成 -50/);
+  cancelConfirm();
+  assert.equal(app.model.editing.id, "p1");
+  assert.equal(app.model.form.spec, "母蟹4两");
+  assert.equal(storage.setItem.mock.callCount(), 0);
+  saveEntry();
+  acceptConfirm();
+  assert.equal(JSON.parse(storage.getItem(ledgerKey)).purchases[0].spec, "母蟹4两");
+
+  app.actions.setTab("inventory");
+  changeField("spec", "公蟹4两");
+  changeField("quantity", "2");
+  saveEntry();
+  assert.match(app.model.confirm.message, /损耗.*公蟹4两 \/ 斤」变成 -52/);
+  assert.equal(storage.setItem.mock.callCount(), 1);
+  acceptConfirm();
+  assert.equal(app.model.confirm, null);
+  assert.equal(JSON.parse(storage.getItem(ledgerKey)).losses.at(-1).quantity, 2);
+});
+
+test("sample and backup replacement wait for confirmation, even when a file finishes reading during another dialog", async (t) => {
+  const original = sample();
+  original.sales = [];
+  const storage = mockLedgerStorage(t, JSON.stringify(original));
+  const app = await renderLedger("replace-confirmations");
+  const { loadSample, importBackup, acceptConfirm, cancelConfirm } = app.actions;
+  assert.doesNotMatch(app.html, /下载原始损坏数据/);
+  const file = new Blob([JSON.stringify(original)]);
+  const reading = importBackup(file);
+  loadSample();
+  await reading;
+  assert.match(app.model.confirm.message, /样例账替换当前账本/);
+  assert.match(app.model.dataMessage, /重新导入/);
+  cancelConfirm();
+  assert.equal(storage.setItem.mock.callCount(), 0);
+  assert.equal(app.model.ledgerRevision, 0);
+
+  loadSample();
+  acceptConfirm();
+  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), sample());
+  assert.equal(app.model.ledgerRevision, 1);
+
+  await importBackup(file);
+  assert.match(app.model.confirm.message, /导入.*替换/);
+  assert.match(app.html, /确认导入/);
+  cancelConfirm();
+  assert.equal(storage.setItem.mock.callCount(), 1);
+  assert.equal(app.model.ledgerRevision, 1);
+
+  await importBackup(file);
+  acceptConfirm();
+  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), original);
+  assert.equal(app.model.ledgerRevision, 2);
+  assert.equal(app.model.confirm, null);
+  assert.match(app.model.dataMessage, /已导入 6 笔进货、0 笔卖货/);
 });
 
 test("failed saved-spec additions and removals leave the list unchanged and show errors", async (t) => {
@@ -69,7 +162,7 @@ test("failed saved-spec additions and removals leave the list unchanged and show
   let failWrites = true;
   mockGlobals(t, {
     localStorage: {
-      getItem: () => stored,
+      getItem: (key) => key === ledgerKey ? stored : null,
       setItem(_key, value) {
         if (failWrites) throw new DOMException("Storage is full", "QuotaExceededError");
         stored = value;
@@ -108,7 +201,7 @@ test("failed saved-spec additions and removals leave the list unchanged and show
 test("when the browser cannot store a replaced ledger, the new ledger stays on screen with a warning", async (t) => {
   mockGlobals(t, {
     localStorage: {
-      getItem: () => JSON.stringify(emptyState()),
+      getItem: (key) => key === ledgerKey ? JSON.stringify(emptyState()) : null,
       setItem() { throw new DOMException("Storage is full", "QuotaExceededError"); },
     },
   });
@@ -116,6 +209,101 @@ test("when the browser cannot store a replaced ledger, the new ledger stays on s
   app.actions.loadSample();
   assert.match(app.html, /status-bad[^>]*>[^<]*没能存下来/);
   assert.ok(app.html.includes("阳澄湖老王"));
+});
+
+test("boot quarantines damaged text before writes and keeps the original downloadable after a restart", async (t) => {
+  const raw = '  {"purchases":[{"supplier":"旧账"}],\r\n';
+  const storage = mockLedgerStorage(t, raw);
+  const app = await renderLedger("damaged-boot");
+  assert.equal(storage.getItem(ledgerKey), raw);
+  assert.equal(storage.getItem(corruptKey), raw);
+  assert.match(app.html, /本地账本读不出来/);
+  assert.match(app.html, /下载原始损坏数据/);
+  assert.deepEqual(app.model.purchases, []);
+
+  app.actions.loadSample();
+  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)), sample());
+  app.actions.clearAll();
+  app.actions.typeClear("清空");
+  app.actions.submitClear();
+  assert.deepEqual(JSON.parse(storage.getItem(ledgerKey)).purchases, []);
+  assert.equal(storage.getItem(corruptKey), raw);
+
+  const reopened = await renderLedger("damaged-restart");
+  assert.doesNotMatch(reopened.html, /本地账本读不出来/);
+  assert.match(reopened.html, /下载原始损坏数据/);
+  const downloads = mockDownloads(t);
+  reopened.actions.exportCorruptRaw();
+  assert.equal(downloads.length, 1);
+  assert.match(downloads[0].filename, /原始损坏数据.*\.txt$/);
+  assert.equal(await downloads[0].blob.text(), raw);
+  assert.equal(reopened.model.lastBackup, null);
+});
+
+test("a failed quarantine leaves the only copy intact and retries before the next save", async (t) => {
+  const raw = JSON.stringify({ purchases: [{}], sales: [] });
+  const storage = mockLedgerStorage(t, raw);
+  const full = () => { throw new DOMException("Storage is full", "QuotaExceededError"); };
+  storage.setItem.mock.mockImplementationOnce(full);
+  const app = await renderLedger("damaged-quota");
+  assert.match(app.html, /已暂停写入/);
+  storage.setItem.mock.mockImplementationOnce(full);
+  app.actions.loadSample();
+  assert.equal(storage.getItem(corruptKey), null);
+  assert.equal(storage.getItem(ledgerKey), raw);
+  assert.equal(app.model.purchases.length, sample().purchases.length);
+  assert.match(app.html, /没能存下来/);
+  const downloads = mockDownloads(t);
+  app.actions.exportCorruptRaw();
+  assert.equal(await downloads[0].blob.text(), raw);
+
+  app.actions.addSpec("新规格");
+  assert.equal(storage.getItem(corruptKey), raw);
+  assert.ok(JSON.parse(storage.getItem(ledgerKey)).specs.includes("新规格"));
+  assert.doesNotMatch(app.html, /已暂停写入/);
+});
+
+test("a malformed field that throws during normalization is recoverable, and a bad import leaves it alone", async (t) => {
+  const raw = JSON.stringify({ purchases: [{ quantity: { toString: null } }], sales: [] });
+  const storage = mockLedgerStorage(t, raw);
+  const app = await renderLedger("broken-field");
+  assert.equal(storage.getItem(corruptKey), raw);
+  assert.deepEqual(app.model.purchases, []);
+  await app.actions.importBackup(new Blob(["invalid backup"]));
+  assert.equal(app.model.dataMessageTone, "bad");
+  assert.equal(app.model.confirm, null);
+  assert.equal(storage.getItem(ledgerKey), raw);
+  assert.equal(storage.getItem(corruptKey), raw);
+});
+
+test("entry previews and saved values handle Chinese punctuation, grouped thousands and leading decimals", async (t) => {
+  const { setItem } = mockLedgerStorage(t);
+  const app = await renderLedger("number-input");
+  const { changeField, saveEntry } = app.actions;
+  changeField("supplier", "老王");
+  changeField("spec", "公蟹4两");
+  changeField("unitPrice", "12。5");
+  for (const raw of ["", ".", "12，5", "1,00", "1,,000", "1.2,345", "1。2．3", "-1", "1e3", "三"]) {
+    changeField("quantity", raw);
+    saveEntry();
+    assert.match(app.model.error, /数量/, raw);
+  }
+  assert.equal(setItem.mock.callCount(), 0);
+
+  changeField("quantity", "1，000");
+  assert.equal(app.model.preview.total, 12500);
+  saveEntry();
+  const [purchase] = app.model.purchases;
+  assert.equal(purchase.quantity, 1000);
+  assert.equal(purchase.unitPrice, 12.5);
+
+  app.actions.startEdit("purchase", purchase.id);
+  changeField("quantity", ".5");
+  changeField("unitPrice", " １,２３４．５ ");
+  assert.equal(app.model.preview.total, 617.25);
+  saveEntry();
+  assert.equal(app.model.purchases[0].quantity, 0.5);
+  assert.equal(app.model.purchases[0].unitPrice, 1234.5);
 });
 
 test("line total is quantity times unit price, rounded to cents", () => {
@@ -516,6 +704,35 @@ test("saved contact lists keep their order and pick up names that only appear on
   assert.equal(result.data.losses[0].note, "死了");
 });
 
+test("missing backup IDs and new entries get distinct v4 UUIDs without randomUUID", async (t) => {
+  mockLedgerStorage(t);
+  const app = await renderLedger("insecure-context");
+  let byte = 255;
+  mockGlobals(t, { crypto: { getRandomValues: (bytes) => bytes.fill(byte--) } });
+  const backup = sample();
+  delete backup.purchases[0].id;
+  const result = normalizeState(backup);
+  assert.equal(result.ok, true);
+  assert.equal(result.data.purchases[1].id, backup.purchases[1].id);
+
+  const { changeField, saveEntry } = app.actions;
+  changeField("supplier", "老王");
+  changeField("spec", "公蟹4两");
+  changeField("quantity", "1");
+  changeField("unitPrice", "10");
+  saveEntry();
+  const ids = [result.data.purchases[0].id, app.model.purchases[0].id, newId()];
+  for (const id of ids) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("newId still generates distinct IDs without Web Crypto", (t) => {
+  mockGlobals(t, { crypto: undefined });
+  const id = newId();
+  assert.ok(id);
+  assert.notEqual(newId(), id);
+});
+
 test("a backup with a broken loss is refused, and duplicate ids across losses are refused", () => {
   assert.equal(normalizeState({ purchases: [], sales: [], losses: [{ date: "昨天" }] }).ok, false);
   const clash = normalizeState({
@@ -537,6 +754,23 @@ function mockGlobals(t, globals) {
   }
 }
 
+function mockDownloads(t) {
+  const downloads = [];
+  mockGlobals(t, {
+    document: {
+      body: { appendChild() {} },
+      createElement(tag) {
+        assert.equal(tag, "a");
+        return {
+          click() { downloads.push({ blob: resolveObjectURL(this.href), filename: this.download }); },
+          remove() {},
+        };
+      },
+    },
+  });
+  return downloads;
+}
+
 test("inventory loss results keep per-row costs when the loss list is filtered", async (t) => {
   const data = sample();
   const loss = data.losses[0];
@@ -544,7 +778,7 @@ test("inventory loss results keep per-row costs when the loss list is filtered",
     ...data,
     losses: [loss, { ...loss, id: "l2", quantity: 1, note: "筛选", date: "2026-12-01" }],
   };
-  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(backup) } });
+  mockLedgerStorage(t, JSON.stringify(backup));
   const app = await renderLedger("loss-costs");
   app.actions.setTab("inventory");
 
@@ -563,8 +797,7 @@ test("saved 只 records can be corrected one at a time through the entry form", 
     sales: [{ ...data.sales[0], unit: "只" }],
     losses: [{ ...data.losses[0], unit: "只" }],
   };
-  const setItem = t.mock.fn();
-  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(backup), setItem } });
+  const { setItem } = mockLedgerStorage(t, JSON.stringify(backup));
   const app = await renderLedger("legacy-correction");
   assert.match(app.html, /待补录斤数（3 笔旧记录）/);
   assert.equal(setItem.mock.callCount(), 0);
@@ -619,19 +852,15 @@ test("pending 只 records can be deleted individually after confirmation", async
     sales: [{ ...data.sales[0], unit: "只" }, ...data.sales.slice(1)],
     losses: [{ ...data.losses[0], unit: "只" }, ...data.losses.slice(1)],
   };
-  const confirm = t.mock.fn(() => true);
-  confirm.mock.mockImplementationOnce(() => false);
-  const setItem = t.mock.fn();
-  mockGlobals(t, {
-    confirm,
-    localStorage: { getItem: () => JSON.stringify(backup), setItem },
-  });
+  const { setItem } = mockLedgerStorage(t, JSON.stringify(backup));
   const app = await renderLedger("legacy-deletion");
   const clickDelete = app.actions.removeRecord;
 
   const originalView = app.html;
   clickDelete("purchase", "p1");
-  assert.match(confirm.mock.calls[0].arguments[0], /删除.*进货.*只.*？/);
+  assert.match(app.model.confirm.message, /删除.*进货.*只.*？/);
+  assert.match(app.html, /确认删除/);
+  app.actions.cancelConfirm();
   assert.equal(setItem.mock.callCount(), 0);
   assert.equal(app.html, originalView);
 
@@ -647,6 +876,9 @@ test("pending 只 records can be deleted individually after confirmation", async
     const button = `data-delete="${kind}" data-id="${id}">删除</button>`;
     assert.ok(app.html.includes(button));
     clickDelete(kind, id);
+    assert.match(app.model.confirm.message, /删除.*只.*？/);
+    app.actions.acceptConfirm();
+    assert.equal(app.model.confirm, null);
     remaining -= 1;
     assert.equal(setItem.mock.callCount(), 3 - remaining);
     const saved = JSON.parse(setItem.mock.calls.at(-1).arguments[1]);
@@ -654,7 +886,6 @@ test("pending 只 records can be deleted individually after confirmation", async
     assert.ok(!app.html.includes(button));
     if (remaining) assert.ok(app.html.includes(`待补录斤数（${remaining} 笔旧记录）`));
   }
-  assert.equal(confirm.mock.callCount(), 4);
   assert.equal(app.model.form.note, "");
   assert.doesNotMatch(app.html, /待补录斤数/);
 });
@@ -757,8 +988,88 @@ test("CSV applies both the search and date filters for each record type", () => 
   }
 });
 
+test("CSV sorts weighed and legacy matches together by descending date and id without changing the ledger", () => {
+  const data = sample();
+  const purchase = data.purchases[0];
+  data.purchases.push(
+    { ...purchase, id: "p7", unit: "只", supplier: "旧供货人" },
+    { ...purchase, id: "p8", unit: "只", supplier: "老王旧账" },
+  );
+  const before = structuredClone(data.purchases);
+  const rows = ledgerCsv(data, "purchase", { query: "老王" }, { query: "旧供货人" })
+    .trimEnd().split("\r\n").slice(1);
+  assert.deepEqual(rows.map((row) => row.split(",").slice(0, 3)), [
+    ["阳澄湖老王", "2026-11-25", "公蟹4两"],
+    ["旧供货人", "2026-11-18", "公蟹4两"],
+    ["阳澄湖老王", "2026-11-18", "母蟹3两"],
+    ["阳澄湖老王", "2026-11-18", "公蟹4两"],
+  ]);
+  assert.deepEqual(data.purchases, before);
+});
+
+test("CSV reports cross-tab filters and row counts, including independent legacy matches", async (t) => {
+  const data = sample();
+  data.purchases[4].unit = "只";
+  data.purchases[5].unit = "只";
+  data.losses[0].note = "破损\r\n退回";
+  mockLedgerStorage(t, JSON.stringify(data));
+  const app = await renderLedger("csv-filter");
+  const downloads = mockDownloads(t);
+  app.actions.filterList("purchase", { query: " 老王 ", from: "2026-11-25" });
+  app.actions.filterList("legacy", { query: "小周", from: "2026-11-26" });
+  app.actions.setTab("stats");
+  app.actions.exportCsv("purchase");
+
+  assert.match(downloads[0].filename, /^进货-.*\.csv$/);
+  const csv = await downloads[0].blob.text();
+  assert.match(csv, /小周,2026-11-26.*只.*\r\n阳澄湖老王,2026-11-25/);
+  assert.doesNotMatch(csv, /2026-11-(18|20|21)/);
+  assert.match(app.html, /id="data-status"[^>]*>已按当前筛选条件导出 2 笔进货/);
+  assert.match(app.model.dataMessage, /进货记录.*老王.*11月25日.*旧记录.*小周.*11月26日/);
+
+  app.actions.exportCsv("loss");
+  assert.match(app.model.dataMessage, /已导出全部 1 笔损耗/);
+  assert.match(await downloads[1].blob.text(), /"破损\r\n退回"/);
+
+  app.actions.setTab("accounts");
+  app.actions.setRange({ from: "2026-11-21", to: "2026-11-21" });
+  app.actions.exportCsv("purchase");
+  assert.match(app.model.dataMessage, /2 笔进货.*账目.*11月21日/);
+  assert.doesNotMatch(app.model.dataMessage, /老王/);
+  assert.match(await downloads[2].blob.text(), /小周,2026-11-26.*\r\n洪泽湖阿强,2026-11-21/);
+
+  app.actions.filterList("legacy", { query: " ", from: "" });
+  app.actions.exportCsv("purchase");
+  assert.match(app.model.dataMessage, /3 笔进货.*旧记录（全部）/);
+  assert.match(await downloads[3].blob.text(), /小周,2026-11-20/);
+});
+
+test("CSV blocks downloads for invalid record, legacy and accounts date ranges", async (t) => {
+  const data = sample();
+  data.sales[0].unit = "只";
+  mockLedgerStorage(t, JSON.stringify(data));
+  const app = await renderLedger("csv-invalid");
+  const downloads = mockDownloads(t);
+  const reversed = { from: "2026-11-24", to: "2026-11-23" };
+  const blocked = (reason) => {
+    app.actions.exportCsv("sale");
+    assert.equal(downloads.length, 0);
+    assert.equal(app.model.dataMessageTone, "bad");
+    assert.match(app.model.dataMessage, reason);
+  };
+  app.actions.filterList("sale", reversed);
+  blocked(/卖货记录.*开始日期不能晚于结束日期/);
+  app.actions.filterList("sale", { from: "2026-02-30" });
+  blocked(/卖货记录.*日期无效/);
+  app.actions.setTab("accounts");
+  app.actions.setRange(reversed);
+  blocked(/账目.*开始日期不能晚于结束日期/);
+  app.actions.setRange({});
+  app.actions.filterList("legacy", reversed);
+  blocked(/旧记录.*开始日期不能晚于结束日期/);
+});
+
 test("last backup time persists separately from the ledger and handles unavailable storage", () => {
-  const ledgerKey = "crab-trade-ledger-v1";
   const ledger = JSON.stringify(sample());
   const items = new Map([[ledgerKey, ledger]]);
   const storage = { getItem: (key) => items.get(key), setItem: (key, value) => items.set(key, value) };
@@ -878,7 +1189,7 @@ test("clear all requires exact confirmation and preserves saved names and specs"
   let stored = JSON.stringify(original);
   mockGlobals(t, {
     localStorage: {
-      getItem: () => stored,
+      getItem: (key) => key === ledgerKey ? stored : null,
       setItem: (_, value) => { stored = value; },
     },
   });
@@ -913,7 +1224,7 @@ test("clear all requires exact confirmation and preserves saved names and specs"
 });
 
 test("React totals keep exact formatted text, paid previews and filters preserve the draft", async (t) => {
-  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(sample()) } });
+  mockLedgerStorage(t, JSON.stringify(sample()));
   const app = await renderLedger("previews");
   const { setTab, changeField, filterList } = app.actions;
   setTab("sale");
@@ -937,7 +1248,7 @@ test("React inventory shows the oversold badge, formatted remainder and pending 
   data.sales[0].quantity = 1234.5;
   const summary = inventorySummary(data.purchases, data.sales, data.losses);
   const negative = summary.rows.find((row) => row.level === "negative");
-  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(data) } });
+  mockLedgerStorage(t, JSON.stringify(data));
   const app = await renderLedger("oversold");
   app.actions.setTab("inventory");
   assert.ok(app.html.includes('class="stock stock-negative"'));
@@ -949,7 +1260,7 @@ test("React inventory shows the oversold badge, formatted remainder and pending 
 test("React shows the selected customer's statement and preserves the selection across account tabs", async (t) => {
   const data = sample();
   const customer = data.sales[0].customer;
-  mockGlobals(t, { localStorage: { getItem: () => JSON.stringify(data) } });
+  mockLedgerStorage(t, JSON.stringify(data));
   const app = await renderLedger("statement");
   const { setTab, setAccountsView, selectCustomer, setRange } = app.actions;
   setTab("accounts");

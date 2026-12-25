@@ -1,10 +1,28 @@
 const STORAGE_KEY = "crab-trade-ledger-v1";
+const CORRUPT_KEY = "crab-trade-ledger-corrupt";
 
-export function loadRaw() {
+function readRaw(key) {
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    return localStorage.getItem(key) ?? null;
   } catch {
     return null;
+  }
+}
+
+export function loadRaw() {
+  return readRaw(STORAGE_KEY);
+}
+
+export function loadCorruptRaw() {
+  return readRaw(CORRUPT_KEY);
+}
+
+export function saveCorruptRaw(raw) {
+  try {
+    localStorage.setItem(CORRUPT_KEY, raw);
+    return true;
+  } catch {
+    return false;
   }
 }
 

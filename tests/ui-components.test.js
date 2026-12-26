@@ -10,11 +10,15 @@ import { STORAGE_KEY } from "../src/store.js";
 
 let Records, Inventory, Stats, Accounts, ErrorBoundary;
 before(async () => {
+  // Skip dev plugins, including React Refresh's explicit client prebundles.
   const server = await createServer({
+    configFile: false,
+    esbuild: { jsx: "automatic" },
     server: { middlewareMode: true, hmr: false, watch: null, ws: false },
     optimizeDeps: { noDiscovery: true },
   });
   try {
+    assert.ok(Object.values(server.environments).every(env => !env.depsOptimizer), "SSR must not write shared Vite deps");
     ({ Records } = await server.ssrLoadModule("/src/components/Records.jsx"));
     ({ Inventory, Stats } = await server.ssrLoadModule("/src/components/Inventory.jsx"));
     ({ Accounts } = await server.ssrLoadModule("/src/components/Accounts.jsx"));

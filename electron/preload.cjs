@@ -8,7 +8,9 @@ function request(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld("crabDesktop", {
+  storageInfo: () => request("ledger:info"),
   loadLedger: () => request("ledger:read"),
+  preserveLedger: (raw) => request("ledger:preserve", raw),
   saveLedger: (raw, expectedRaw) => request("ledger:write", raw, expectedRaw),
   exportStatementPdf: async (customer) => {
     if (!document.querySelector("main > .statement")) throw new Error("请先查看对账单。");

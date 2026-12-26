@@ -77,6 +77,12 @@ export function Filter({ kind, range, actions }) {
         aria-label="筛选记录"
         onSubmit={(e) => e.preventDefault()}
       >
+        {kind === "sale" && range.customer && (
+          <button type="button" onClick={() => change({ customer: "" })}
+            aria-label={`清除客户筛选：${range.customer}`}>
+            仅客户「{range.customer}」 ×
+          </button>
+        )}
         <label className="relative">
           <Search className="absolute left-3 top-3" size={17} />
           <input

@@ -175,8 +175,8 @@ const VisibleRows = memo(function VisibleRows({ rows, limit, kind, editing, flas
 export function Records({ model: m, actions, kind, noun }) {
   const rows = m.purchases ?? m.sales ?? m.losses,
     total = m.purchaseTotal ?? m.saleTotal;
-  const { query, from, to, owedOnly } = m.filter,
-    filtered = query?.trim() || from || to || owedOnly;
+  const { customer, query, from, to, owedOnly } = m.filter,
+    filtered = customer || query?.trim() || from || to || owedOnly;
   const loss = kind === "loss";
   return (
     <Card className="list-card">

@@ -1,11 +1,11 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Plus, PenLine, Tags, Users } from "lucide-react";
 import { formatMoney, formatMonthDay } from "../format.js";
 import { isLegacyCount } from "../ledger.js";
 import { SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
 import { DateField } from "./Filters.jsx";
 
-function Choices({ values, name, actions, empty }) {
+const Choices = memo(function Choices({ values, name, actions, empty }) {
   return (
     <>
       <datalist id={name + "-list"}>
@@ -37,7 +37,7 @@ function Choices({ values, name, actions, empty }) {
       )}
     </>
   );
-}
+});
 
 export function Entry({ model: m, actions, kind, noun }) {
   const { form: f, editRecord: record, preview } = m;
@@ -222,9 +222,9 @@ export function Entry({ model: m, actions, kind, noun }) {
   );
 }
 
-export function ContactList({ model, actions, kind }) {
+export const ContactList = memo(function ContactList({ names, actions, kind }) {
+  const [expanded, setExpanded] = useState(false);
   const purchase = kind === "purchase";
-  const names = purchase ? model.suppliers : model.customers;
   const field = purchase ? "supplier" : "customer";
   const label = purchase ? "供货人" : "客户";
   return (
@@ -234,10 +234,10 @@ export function ContactList({ model, actions, kind }) {
         <Button onClick={() => actions.openContact(field)}><Plus size={16} />添加{label}</Button>
       </div>
       {names.length > 0 && (
-        <details className="contact-manage mt-3">
+        <details className="contact-manage mt-3" onToggle={e => setExpanded(e.currentTarget.open)}>
           <summary className="w-fit">管理名单</summary>
           <p className="hint mt-3">重命名会同步更新历史账目。改成已有的名字可合并，移除只影响名单。</p>
-          {names.map(name => (
+          {expanded && names.map(name => (
             <div className="line" key={name}>
               <strong>{name}</strong>
               <div className="controls">
@@ -250,7 +250,7 @@ export function ContactList({ model, actions, kind }) {
       )}
     </Card>
   );
-}
+});
 
 export function Specs({ model: m, actions }) {
   return (

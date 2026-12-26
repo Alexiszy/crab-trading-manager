@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { resolveObjectURL } from "node:buffer";
-import test from "node:test";
+import test, { before } from "node:test";
 import { formatDate, formatMoney, formatQty, formatMonth, formatMonthDay, quickDateRange } from "../src/format.js";
 import { confirmsClear, loadLastBackup, saveLastBackup } from "../src/store.js";
 import {
@@ -25,23 +25,31 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-async function renderLedger(scenario) {
+let App;
+before(async () => {
+  // Skip dev plugins, including React Refresh's explicit client prebundles.
   const server = await createServer({
+    configFile: false,
+    esbuild: { jsx: "automatic" },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   });
   try {
-    const { App } = await server.ssrLoadModule("/src/view.jsx");
-    const { actions, mount } = await import(`../src/main.js?${scenario}`);
-    const app = { actions };
-    mount(model => {
-      app.model = model;
-      app.html = renderToStaticMarkup(createElement(App, { model, actions }));
-    });
-    return app;
+    assert.ok(Object.values(server.environments).every(env => !env.depsOptimizer), "SSR must not write shared Vite deps");
+    ({ App } = await server.ssrLoadModule("/src/view.jsx"));
   } finally {
     await server.close();
   }
+});
+
+async function renderLedger(scenario) {
+  const { actions, mount } = await import(`../src/main.js?${scenario}`);
+  const app = { actions };
+  mount(model => {
+    app.model = model;
+    app.html = renderToStaticMarkup(createElement(App, { model, actions }));
+  });
+  return app;
 }
 
 const sample = () => sampleData();

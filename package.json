@@ -41,6 +41,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "src/ledger.js",
       "build/icon.png",
       "package.json"
     ],

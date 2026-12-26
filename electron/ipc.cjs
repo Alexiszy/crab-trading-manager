@@ -1,4 +1,4 @@
-const { loadLedger, saveLedger, atomicWrite } = require("./storage.cjs");
+const { storageInfo, loadLedger, preserveLedger, saveLedger, atomicWrite } = require("./storage.cjs");
 
 function registerLedgerIpc({ ipcMain, dialog }, getWindow, folder, entryUrl) {
   function trustedWindow(event) {
@@ -22,7 +22,9 @@ function registerLedgerIpc({ ipcMain, dialog }, getWindow, folder, entryUrl) {
       }
     });
   }
+  sync("ledger:info", () => storageInfo(folder));
   sync("ledger:read", () => loadLedger(folder));
+  sync("ledger:preserve", raw => preserveLedger(folder, raw));
   sync("ledger:write", (raw, expectedRaw) => saveLedger(folder, raw, expectedRaw));
 
   ipcMain.handle("statement:pdf", async (event, customer) => {

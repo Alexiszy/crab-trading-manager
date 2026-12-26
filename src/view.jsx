@@ -130,9 +130,8 @@ function RepaymentDialog({ repayment, actions }) {
 }
 
 function ContactDialog({ model, actions }) {
-  const { field, value, name, error } = model.contact;
+  const { field, value, name, error, merge } = model.contact;
   const customer = field === "customer";
-  const merge = name && value.trim() !== name && (customer ? model.customers : model.suppliers).includes(value.trim());
   return (
     <ConfirmDialog
       id="contact"
@@ -154,7 +153,7 @@ function ContactDialog({ model, actions }) {
         />
       </label>
       <p id="contact-feedback" role="alert" className="warn">
-        {error || (merge && `将合并到「${value.trim()}」，两边的账目会一起统计。`)}
+        {error || (merge && `名单或历史账目中已有「${value.trim()}」。合并后，两边的账目会一起统计。`)}
       </p>
     </ConfirmDialog>
   );
@@ -241,7 +240,7 @@ export function App({ model: m, actions }) {
     if (!m.editing) window.scrollTo(0, 0);
   }, [m.tab, m.accountsView]);
   return (
-    <div className="page">
+    <div className="page" aria-busy={m.saving} inert={m.saving}>
       <header>
         <div className="flex items-center gap-3">
           <img width="46" height="46" src="./favicon.svg" alt="" />
@@ -260,14 +259,23 @@ export function App({ model: m, actions }) {
         </div>
       </header>
       <AnimatedTabs items={tabs} value={m.tab} onChange={actions.setTab} />
+      {m.missing && (
+        <div className="status status-bad flex flex-wrap items-center gap-3" role="alert">
+          <span className="grow">当前目录缺少账本文件，已暂停写入。请核对原目录或从 backups 文件夹导入备份。原有旧账不会自动重复迁移。</span>
+          <a href="#data-section">导入备份</a>
+          <Button onClick={actions.newDesktopLedger}>新建空账本</Button>
+        </div>
+      )}
       {(m.conflict || m.readError || m.unsaved) && (
         <div className="status status-bad flex flex-wrap items-center gap-3" role="alert">
           <span className="grow">
-            {m.readError ? "本地账本读取失败，已暂停写入。请检查存储权限。"
+            {m.readError ? "账本读取或迁移失败，已暂停写入。请检查存储权限和可用空间。桌面版还可检查数据目录中的 recovery 文件夹。"
               : m.conflict ? "其他窗口已更改账本。为防止覆盖，当前页面已暂停写入。"
               : "当前改动尚未存入本地。离开前请先导出备份。"}
           </span>
           <Button onClick={actions.exportBackup}>备份当前页面</Button>
+          {m.form && <Button onClick={actions.exportDraft}>下载未提交草稿</Button>}
+          {m.readError && <Button onClick={actions.retryRead}>重新读取</Button>}
           {m.conflict && <Button onClick={actions.reloadLatest}>读取最新账本</Button>}
         </div>
       )}
@@ -292,7 +300,9 @@ export function App({ model: m, actions }) {
               <Entry {...props} />
               <Records {...props} />
             </div>
-            {m.tab !== "inventory" && <ContactList {...props} />}
+            {m.tab !== "inventory" && (
+              <ContactList kind={kind} names={kind === "purchase" ? m.suppliers : m.customers} actions={actions} />
+            )}
             {m.tab === "purchase" && <Specs {...props} />}
             {m.inventory && <Inventory inventory={m.inventory} costMethod={m.costMethod} />}
           </>

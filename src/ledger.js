@@ -4,6 +4,10 @@ export const LOW_STOCK_AT = 10;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CENTS = 100;
+const QTY_SCALE = 1000;
+// Keep sub-cent precision across receipts without growing a fraction's
+// denominator on every trading day. These integers never enter saved records.
+const COST_SCALE = 10n ** 24n;
 export const JIN = "斤";
 const LEGACY_COUNT = "只";
 const BACKUP_UNITS = new Set([LEGACY_COUNT, JIN]);
@@ -61,7 +65,7 @@ export function sampleData() {
 }
 
 export function roundQty(value) {
-  return Math.round(Number(value) * 1000) / 1000;
+  return Math.round(Number(value) * QTY_SCALE) / QTY_SCALE;
 }
 
 export function toCents(value) {
@@ -181,7 +185,7 @@ export function createCostBasis(purchases, sales = [], losses = [], mode = "all"
     value: (spec, quantity) => costForQuantity(prices.get(text(spec)), quantity),
     average(spec, date, editingId) {
       const pool = prices.get(text(spec), date, editingId);
-      return pool?.quantity > 0 ? costForQuantity(pool, 1) : null;
+      return pool?.quantity > 0n ? costForQuantity(pool, 1) : null;
     },
     lossPreview({ spec, quantity, date, id }) {
       return costForQuantity(prices.get(text(spec), date, id), quantity);
@@ -339,15 +343,25 @@ function stockOf({ purchases, sales, losses = [] }, name) {
   return roundQty(total(purchases) - total(sales) - total(losses));
 }
 
+function milliJin(quantity) {
+  const scaled = Math.round(Number(quantity) * QTY_SCALE);
+  return Number.isFinite(scaled) ? BigInt(scaled) : 0n;
+}
+
+function receiptCost(row) {
+  const cents = toCents(lineTotal(row.quantity, row.unitPrice));
+  return Number.isFinite(cents) ? BigInt(cents) * COST_SCALE : 0n;
+}
+
 function costPools(purchases) {
   const map = new Map();
   for (const row of purchases) {
     const spec = text(row.spec);
     if (!spec || !isWeighed(row)) continue;
-    if (!map.has(spec)) map.set(spec, { quantity: 0, costCents: 0 });
+    if (!map.has(spec)) map.set(spec, { quantity: 0n, cost: 0n });
     const pool = map.get(spec);
-    pool.quantity = roundQty(pool.quantity + (Number(row.quantity) || 0));
-    pool.costCents += toCents(lineTotal(row.quantity, row.unitPrice));
+    pool.quantity += milliJin(row.quantity);
+    pool.cost += receiptCost(row);
   }
   return map;
 }
@@ -363,13 +377,13 @@ function movingPrices(purchases, sales, losses) {
       if (!spec || !isWeighed(row) || !isIsoDate(row.date)) continue;
       if (!bySpec.has(spec)) bySpec.set(spec, new Map());
       const days = bySpec.get(spec);
-      if (!days.has(row.date)) days.set(row.date, { received: 0, cents: 0, issued: 0 });
+      if (!days.has(row.date)) days.set(row.date, { received: 0n, cost: 0n, issued: 0n });
       const movement = days.get(row.date);
       if (purchase) {
-        movement.received = roundQty(movement.received + Number(row.quantity));
-        movement.cents += toCents(lineTotal(row.quantity, row.unitPrice));
+        movement.received += milliJin(row.quantity);
+        movement.cost += receiptCost(row);
       } else {
-        movement.issued = roundQty(movement.issued + Number(row.quantity));
+        movement.issued += milliJin(row.quantity);
         if (row.id) outgoing.set(row.id, row);
       }
     }
@@ -417,31 +431,33 @@ function movingPrices(purchases, sales, losses) {
 function dailyPrices(days, dates, excluded) {
   const prices = new Map();
   let closing = null;
-  let quantity = 0;
+  let quantity = 0n;
   for (const date of dates) {
-    const { received, cents, issued } = days.get(date);
-    // Reprice only on receipt. Keep the full precision until each outgoing
-    // line is costed. A deficit reduces physical stock but carries no cost.
+    const { received, cost, issued } = days.get(date);
+    // A deficit reduces physical stock but carries no cost. Round the carry
+    // up at the last fixed-point digit so an exact half-cent cannot slip below
+    // the tie when the previous rate is a repeating decimal.
     let price = closing;
-    if (received > 0) {
-      const carriedCents = closing ? quantity * closing.costCents / closing.quantity : 0;
-      price = { quantity: roundQty(Math.max(0, quantity) + received), costCents: carriedCents + cents };
+    if (received > 0n) {
+      const carried = closing ? (quantity * closing.cost + closing.quantity - 1n) / closing.quantity : 0n;
+      price = { quantity: (quantity > 0n ? quantity : 0n) + received, cost: carried + cost };
     }
-    const restored = excluded?.date === date ? Number(excluded.quantity) : 0;
-    quantity = roundQty(quantity + received - issued + restored);
-    closing = quantity > 0 ? price : null;
+    const restored = excluded?.date === date ? milliJin(excluded.quantity) : 0n;
+    quantity += received - issued + restored;
+    closing = quantity > 0n ? price : null;
     prices.set(date, { price, closing });
   }
   return prices;
 }
 
 function costForQuantity(pool, quantity) {
-  return allocatedCents(pool, Number(quantity) || 0) / CENTS;
-}
-
-function allocatedCents(pool, qty) {
-  if (!pool || pool.quantity <= 0) return 0;
-  return Math.round((qty * pool.costCents) / pool.quantity);
+  if (!pool || pool.quantity <= 0n) return 0;
+  const numerator = milliJin(quantity) * pool.cost;
+  const denominator = pool.quantity * COST_SCALE;
+  const remainder = 2n * (numerator % denominator);
+  // Match Math.round, including ties toward positive infinity.
+  const adjustment = remainder >= denominator ? 1n : remainder < -denominator ? -1n : 0n;
+  return Number(numerator / denominator + adjustment) / CENTS;
 }
 
 function totalsByCustomer(sales) {
@@ -656,6 +672,27 @@ export function statementCustomers(state) {
   return mergeNames(state.customers, state.sales.map((row) => row.customer));
 }
 
+// The store replaces arrays on edits. Index each immutable list only once
+// while the user types a prospective merge target.
+const contactIndexes = new WeakMap();
+
+function contactIndex(entries, field) {
+  let index = contactIndexes.get(entries);
+  if (!index || index.field !== field) {
+    const names = new Set();
+    for (const entry of entries) names.add(field ? entry[field] : entry);
+    index = { field, names };
+    contactIndexes.set(entries, index);
+  }
+  return index.names;
+}
+
+export function hasContactHistory(book, field, name) {
+  const [list, , records] = contactKeys(field);
+  const target = text(name);
+  return !!target && (contactIndex(book[list]).has(target) || contactIndex(book[records], field).has(target));
+}
+
 export function removeContact(state, field, name) {
   const [list, hidden, records] = contactKeys(field);
   if (!state[list].includes(name)) return state;
@@ -767,10 +804,11 @@ export function replaceRecord(list, record) {
 }
 
 
-export function filterRecords(records, { query, from, to, owedOnly } = {}) {
+export function filterRecords(records, { customer, query, from, to, owedOnly } = {}) {
   const keyword = text(query).toLowerCase();
   if (from && to && from > to) return [];
   return records.filter((row) =>
+    (!customer || row.customer === customer) &&
     (!owedOnly || (isWeighed(row) && row.customer && amountOwed(row) > 0)) &&
     inRange(row.date, from, to) && (!keyword ||
       [row.customer, row.supplier, row.spec, row.note].some((field) => text(field).toLowerCase().includes(keyword))),
@@ -812,10 +850,14 @@ export function ledgerCsv(state, kind, filter, legacyFilter) {
 }
 
 export function ledgerCsvFile(state, kind, filter, legacyFilter) {
-  const select = (records) => [
-    ...filterRecords(records.filter(isWeighed), filter),
-    ...(kind === "sale" && filter?.owedOnly ? [] : filterRecords(records.filter(isLegacyCount), legacyFilter)),
-  ].sort(byRecent);
+  const select = (records) => {
+    const weighed = filterRecords(records.filter(isWeighed), filter);
+    if (kind === "sale" && filter?.owedOnly) return weighed.sort(byRecent);
+    const legacy = filterRecords(records.filter(isLegacyCount), legacyFilter);
+    // A customer jump scopes the entire export, including pending count rows.
+    const scoped = kind === "sale" && filter?.customer ? filterRecords(legacy, filter) : legacy;
+    return weighed.concat(scoped).sort(byRecent);
+  };
   const header = ["日期", "规格", "数量", "单位"];
   const common = (row) => [row.date, row.spec, row.quantity, row.unit];
   switch (kind) {

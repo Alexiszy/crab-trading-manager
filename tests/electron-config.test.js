@@ -12,6 +12,7 @@ test("Electron loads a relative Vite build from the packaged entry point", () =>
   assert.equal(vite.base, "./");
   assert.equal(pkg.main, "electron/main.cjs");
   assert.ok(statSync(new URL(pkg.main, root)).isFile());
+  assert.ok(pkg.build.files.includes("src/ledger.js"), "package the shared ledger validator for the main process");
   assert.ok(pkg.devDependencies.electron);
   assert.ok(pkg.devDependencies["electron-builder"]);
 });

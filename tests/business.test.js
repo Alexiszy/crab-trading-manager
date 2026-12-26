@@ -12,6 +12,7 @@ import {
   draftStockBase,
   emptyState,
   filterRecords,
+  hasContactHistory,
   inventorySummary,
   ledgerCsvFile,
   monthlyStats,
@@ -109,6 +110,35 @@ test("owed only combines with keyword and date limits and excludes pending legac
   assert.match(file.content, /10,2,8,'=退回\r\n$/);
 });
 
+test("a customer jump limits search, settlement and CSV to the exact customer, including pending rows", () => {
+  const open = { ...sale, customer: "张三", note: "周末交付" };
+  const closed = { ...open, amountReceived: 50 };
+  const sales = [
+    open, closed,
+    { ...open, customer: "张三丰" },
+    { ...open, customer: "王四", note: "张三介绍，周末交付" },
+    { ...open, customer: "张  三" },
+    { ...open, date: "2025-12-31" },
+    { ...open, note: "延期" },
+  ];
+  const filter = { customer: "张三", query: "周末", from: row.date, to: row.date };
+  const owed = { ...filter, owedOnly: true };
+  assert.deepEqual(filterRecords(sales, filter), [open, closed]);
+  assert.deepEqual(filterRecords(sales, owed), [open]);
+  assert.deepEqual(filterRecords(sales, { customer: "张  三" }), [sales[4]]);
+  assert.ok(filterRecords(sales, { query: "张三" }).includes(sales[3]));
+
+  const state = { sales: [...sales, ...sales.map(item => ({ ...item, unit: "只" }))] };
+  const file = ledgerCsvFile(state, "sale", filter);
+  assert.equal(file.count, 4);
+  assert.equal(file.content.match(/,只,/g).length, 2);
+  assert.doesNotMatch(file.content, /张三丰|王四|张 {2}三|2025-12-31|延期/);
+  assert.equal(ledgerCsvFile(state, "sale", filter, { query: "延期" }).count, 2);
+  const debts = ledgerCsvFile(state, "sale", owed);
+  assert.equal(debts.count, 1);
+  assert.match(debts.content, /\r\n张三,2026-01-01,母蟹3两,1,斤,/);
+});
+
 test("settlements use cents, reject overpayment and preserve the original record", () => {
   const receivable = { ...sale, unitPrice: 0.3, amountReceived: 0.1 };
   const payable = { ...purchase, unitPrice: 0.3, amountPaid: 0.1 };
@@ -176,6 +206,25 @@ test("contact removals survive reopening and do not remove records or access to 
   assert.equal(restored.hiddenCustomers, undefined);
   assert.equal(restored.hiddenSuppliers, undefined);
   assert.deepEqual(book, sampleData());
+});
+
+test("merge detection finds visible names and hidden names with a history in the right ledger", () => {
+  const book = sampleData();
+  for (const [field, name] of [["customer", "李老板"], ["supplier", "阳澄湖老王"]]) {
+    const added = addContact(book, field, "张  三");
+    assert.equal(hasContactHistory(added, field, " 张  三 "), true);
+    assert.equal(hasContactHistory(added, field, "张 三"), false);
+    const removed = removeContact(added, field, name);
+    const reopened = normalizeState(JSON.stringify(removed)).data;
+    assert.equal(hasContactHistory(reopened, field, name), true);
+    assert.equal(hasContactHistory(reopened, field === "customer" ? "supplier" : "customer", name), false);
+    assert.equal(hasContactHistory(removeContact(removed, field, "张  三"), field, "张  三"), false);
+    const merged = renameContact(reopened, field, "张  三", name);
+    const renamed = renameContact(merged, field, name, "新名称");
+    assert.equal(hasContactHistory(renamed, field, name), false);
+    assert.equal(hasContactHistory(renamed, field, "新名称"), true);
+    assert.equal(hasContactHistory(reopened, field, name), true);
+  }
 });
 
 test("contact rename and merge cover every matching record and deduplicate the saved list", () => {
@@ -259,6 +308,48 @@ test("both cost methods round individual outgoing amounts to cents including exa
     assert.equal(accounts.cogs, 1.01);
     assert.equal(accounts.loss, 1.01);
     assert.equal(monthlyStats(purchases, [sale], [row], mode)[0].cost, 2.02);
+  }
+});
+
+test("same-price receipts across days preserve half cents in sales, loss, monthly totals and stock", () => {
+  const feb = "2026-02-01";
+  const later = "2026-02-02";
+  for (const [unitPrice, firstQty, expected] of [[30.01, 0.65, 15.01], [10.01, 0.3, 5.01]]) {
+    const purchases = [{ ...purchase, unitPrice }, { ...purchase, unitPrice, date: feb }];
+    const first = { ...sale, unitPrice, quantity: firstQty, date: "2026-01-02" };
+    const last = { ...sale, unitPrice, quantity: 0.5, date: later };
+    for (const mode of ["all", "moving"]) {
+      const account = computeAccounts(purchases, [first, last], { from: feb }, [], mode);
+      assert.deepEqual([account.revenue, account.cogs, account.profit], [expected, expected, 0]);
+      const [month] = monthlyStats(purchases, [first, last], [], mode);
+      assert.deepEqual([month.month, month.cost, month.profit], ["2026-02", expected, 0]);
+      const loss = { ...row, date: later, quantity: 0.5 };
+      const basis = createCostBasis(purchases, [first], [loss], mode);
+      assert.equal(basis.lossPreview(loss), expected);
+      assert.equal(withLossCosts(purchases, [loss], basis)[0].cost, expected);
+      assert.equal(computeAccounts(purchases, [first], { from: feb }, [loss], basis).loss, expected);
+      assert.equal(monthlyStats(purchases, [first], [loss], basis)[0].cost, expected);
+      const sales = [first, { ...last, quantity: 1.5 - firstQty }];
+      assert.equal(inventorySummary(purchases, sales, [], mode).totals.value, expected);
+    }
+  }
+});
+
+test("costs round only at allocation, including a repeating carry and a fractional full-period rate", () => {
+  const feb = "2026-02-01";
+  const purchases = [
+    { ...purchase, unitPrice: 0.04 },
+    { ...purchase, unitPrice: 0.03, quantity: 2 },
+    { ...purchase, unitPrice: 0.05, date: feb },
+  ];
+  const moving = createCostBasis(purchases, [{ ...sale, quantity: 2 }], [], "moving");
+  // Carry 10/3 cents, add 5 cents. 0.12 of a jin at 25/6 cents per jin costs exactly half a cent.
+  assert.equal(moving.value(row.spec, 0.12), 0.01);
+  assert.equal(moving.value(row.spec, 0.119), 0);
+  for (const mode of ["all", "moving"]) {
+    const basis = createCostBasis([{ ...purchase, unitPrice: 30.25 }], [], [], mode);
+    assert.equal(basis.value(row.spec, 0.58), 17.55);
+    assert.equal(basis.cost({ ...sale, quantity: 0.58 }), 17.55);
   }
 });
 

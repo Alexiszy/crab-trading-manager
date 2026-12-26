@@ -4,6 +4,7 @@ import {
   addSavedSpec,
   amountOwed,
   createCostBasis,
+  hasContactHistory,
   paidOf,
   removeContact,
   removeSavedSpec,
@@ -38,12 +39,15 @@ import {
 import {
   backupReminder,
   browserStorage,
+  browserWriteLock,
   confirmsClear,
   LAST_BACKUP_KEY,
   STORAGE_KEY,
   loadCorruptRaw,
-  loadLastBackup,
+  loadBackupInfo,
   loadRaw,
+  markMigrated,
+  migrationSource,
   saveCorruptRaw,
   saveLastBackup,
   saveState,
@@ -87,6 +91,7 @@ export function createLedgerStore({
   storage = browserStorage(),
   desktop = globalThis.crabDesktop,
   events = globalThis.window,
+  writeLock = !desktop && globalThis.window?.document ? browserWriteLock : null,
 } = {}) {
   const view = {
     tab: "purchase",
@@ -102,8 +107,7 @@ export function createLedgerStore({
     message: "",
     messageTone: "info",
     flashId: null,
-    lastBackup: loadLastBackup(storage),
-    corruptRaw: loadCorruptRaw(storage),
+    corruptRaw: desktop ? null : loadCorruptRaw(storage),
     quarantinePending: false,
     visibleLimit: PAGE_SIZE,
     metric: "profit",
@@ -113,38 +117,62 @@ export function createLedgerStore({
     unsaved: false,
     conflict: false,
     readError: false,
+    missing: false,
+    saving: false,
   };
 
   const listeners = new Set();
   let expectedRaw = null;
   let migrating = false;
+  let directory = "desktop";
+  let storageChanged = false;
+  let lockUnavailable = false;
   let undo;
   let undoTimer;
   let state = boot();
+  const backupKey = desktop ? LAST_BACKUP_KEY + ":" + directory : LAST_BACKUP_KEY;
+  let backup = loadBackupInfo(storage, backupKey);
+
+  function protectCorrupt(raw) {
+    if (!desktop) return saveCorruptRaw(raw, storage);
+    // A damaged migration source is already preserved in the legacy store.
+    if (expectedRaw === null) return true;
+    try {
+      return desktop.preserveLedger(raw) === true;
+    } catch {
+      return false;
+    }
+  }
 
   function boot() {
     let raw;
     try {
+      const info = desktop?.storageInfo?.();
+      directory = info?.id ?? directory;
       expectedRaw = loadRaw(storage, desktop);
       raw = expectedRaw;
+      if (desktop && raw === null) {
+        const source = migrationSource(storage, info?.hasBackups, directory);
+        if (source.missing) {
+          view.missing = true;
+          return emptyState();
+        }
+        raw = source.raw;
+        migrating = raw !== null;
+      } else if (desktop) {
+        // Also remember files created by builds that predate the marker.
+        markMigrated(storage, directory);
+      }
     } catch {
       view.readError = true;
       return emptyState();
-    }
-    if (desktop && raw === null) {
-      try {
-        raw = loadRaw(storage, null);
-        migrating = raw !== null;
-      } catch {
-        raw = null;
-      }
     }
     if (raw === null) return emptyState();
     const result = readLedger(raw);
     if (!result.ok) {
       migrating = false;
       view.corruptRaw = raw;
-      view.quarantinePending = !saveCorruptRaw(raw, storage);
+      view.quarantinePending = !protectCorrupt(raw);
       view.message = "本地账本读不出来，暂时打开了空白账本。请到「数据」下载原始损坏数据，也可以用「导入备份」恢复账本。";
       view.messageTone = "bad";
       return emptyState();
@@ -182,15 +210,20 @@ export function createLedgerStore({
 
   function buildModel() {
     const legacyFilter = view.filters.legacy ?? EMPTY_FILTER;
+    const versioned = backup?.modified !== undefined;
+    const changed = versioned && backup.modified !== view.lastModified;
     const model = {
       visibleLimit: view.visibleLimit,
       costMethod: view.costMethod,
       metric: view.metric,
       lastModified: view.lastModified,
-      backupReminder: backupReminder(view.lastModified, view.lastBackup, hasLedgerRecords()),
+      backupReminder: changed ? "上次备份后有新改动" :
+        backupReminder(versioned ? null : view.lastModified, backup?.date, hasLedgerRecords()),
       unsaved: view.unsaved,
       conflict: view.conflict,
       readError: view.readError,
+      missing: view.missing,
+      saving: view.saving,
       canUndo: !!undo,
       canExportPdf: !!desktop?.exportStatementPdf,
       statementStatus: view.statementStatus,
@@ -211,7 +244,7 @@ export function createLedgerStore({
       message: view.message,
       messageTone: view.messageTone,
       flashId: view.flashId,
-      lastBackup: view.lastBackup ? todayISO(new Date(view.lastBackup)) : null,
+      lastBackup: backup ? todayISO(new Date(backup.date)) : null,
       hasCorruptData: view.corruptRaw !== null,
       quarantinePending: view.quarantinePending,
       dataMessage: view.dataMessage,
@@ -258,8 +291,13 @@ export function createLedgerStore({
   }
 
   if (migrating) {
-    const saved = commitState(state);
-    view.message = saved ? "已将原账本迁移到桌面版，原始数据仍保留。" : "迁移未完成，请先导出备份，再检查账本目录。";
+    // Reserve this source before creating a file. A failed first save can be
+    // retried in the same directory, never silently copied to a different one.
+    const reserved = markMigrated(storage, "pending:" + directory);
+    const saved = reserved && commitState(state);
+    if (!reserved) view.readError = true;
+    view.message = saved ? "已将原账本迁移到桌面版，原始数据仍保留。" :
+      "迁移未完成，请先导出备份，检查本地存储权限、剩余空间和账本目录。";
     view.messageTone = saved ? "good" : "bad";
   }
   let snapshot = buildModel();
@@ -323,7 +361,7 @@ export function createLedgerStore({
 
     const scopes = [];
     let filtered = false;
-    for (const [source, { query, from, to, owedOnly }] of filters) {
+    for (const [source, { customer, query, from, to, owedOnly }] of filters) {
       if ((from && !isIsoDate(from)) || (to && !isIsoDate(to))) {
         setDataMessage(`${source}的筛选日期无效，请重新选择后再导出。`, "bad");
         return;
@@ -333,6 +371,7 @@ export function createLedgerStore({
         return;
       }
       const parts = [];
+      if (customer) parts.push(`仅客户「${customer}」`);
       if (owedOnly) parts.push("只看欠款");
       if (query?.trim()) parts.push(`关键词「${query.trim()}」`);
       if (from) parts.push(`从${formatDate(from)}`);
@@ -357,6 +396,7 @@ export function createLedgerStore({
   }
 
   function selectCustomer(customer) {
+    if (undo?.rename) undo.rename.statement = false;
     view.statementStatus = null;
     view.statementDraft = customer;
     view.statementCustomer = customer;
@@ -371,15 +411,14 @@ export function createLedgerStore({
   }
 
   function cancelEdit() {
+    if (undo?.rename) undo.rename.form = false;
     view.editing = null;
     setMessage("已取消修改。", "info", { keepForm: false });
   }
 
   function changeField(name, value) {
     view.form = { ...view.form, [name]: value };
-    if (name === "payment" && value === "unpaid") {
-      view.form[view.tab === "purchase" ? "amountPaid" : "amountReceived"] = "";
-    }
+    if (undo?.rename?.field === name) undo.rename.form = false;
     view.error = "";
     refresh();
   }
@@ -387,6 +426,7 @@ export function createLedgerStore({
   function setTab(tab) {
     if (tab !== "purchase" && tab !== "sale" && tab !== "inventory" && tab !== "accounts" && tab !== "stats") return;
     if (tab === view.tab) return;
+    if (undo?.rename) undo.rename.form = false;
     view.visibleLimit = PAGE_SIZE;
     view.statementStatus = null;
     view.tab = tab;
@@ -497,11 +537,28 @@ export function createLedgerStore({
       refresh();
       return;
     }
-    const saved = commitState(undo.previous);
-    view.flashId = null;
-    if (view.editing) {
-      view.editing = null;
-      view.form = null;
+    const { previous, rename } = undo;
+    const current = view.editing && valuesFromRecord(view.editing);
+    const saved = replaceLedger(previous, { restoring: true });
+    if (current) {
+      // Rebase only fields that have not been edited since opening this row.
+      const restored = valuesFromRecord(view.editing);
+      const form = { ...view.form };
+      for (const key of Object.keys(current)) {
+        if (form[key] === current[key]) form[key] = restored[key];
+      }
+      view.form = form;
+    }
+    if (rename) {
+      const { field, name, target } = rename;
+      if (rename.form && view.form?.[field] === target) view.form = { ...view.form, [field]: name };
+      if (rename.statement && view.statementCustomer === target) {
+        view.statementCustomer = name;
+        view.statementDraft = name;
+      }
+      if (rename.filter && view.filters.sale?.customer === target) {
+        view.filters.sale = { ...view.filters.sale, customer: name };
+      }
     }
     setMessage(saved ? "已撤销上一步。" : "已在页面撤销，但本地没能存下来。", saved ? "good" : "bad");
   }
@@ -514,17 +571,24 @@ export function createLedgerStore({
       view.unsaved = false;
       return true;
     }
-    if (view.quarantinePending) view.quarantinePending = !saveCorruptRaw(view.corruptRaw, storage);
-    const lastModified = new Date().toISOString();
+    if (view.quarantinePending) view.quarantinePending = !protectCorrupt(view.corruptRaw);
+    // Consecutive commits within the same millisecond must have distinct backup versions.
+    const now = Date.now();
+    const previous = Date.parse(view.lastModified);
+    const lastModified = new Date(previous >= now && previous - now < 60000 ? previous + 1 : now).toISOString();
     const raw = JSON.stringify({ ...next, lastModified, lastPayment: view.lastPayment });
-    const result = !view.readError && !view.conflict && !view.quarantinePending &&
+    const result = !lockUnavailable && !view.readError && !view.conflict && !view.missing && !view.quarantinePending &&
       saveState(raw, expectedRaw, storage, desktop);
     const saved = result === true;
     if (result === "conflict") view.conflict = true;
-    if (saved) expectedRaw = raw;
+    if (saved) {
+      if (desktop && expectedRaw === null) markMigrated(storage, directory);
+      expectedRaw = raw;
+    }
     if (saved || keepOnFailure) {
       clearUndo();
       if (undoable) rememberUndo(state);
+      view.statementStatus = null;
       view.lastModified = lastModified;
       view.unsaved = !saved;
       state = next;
@@ -532,8 +596,10 @@ export function createLedgerStore({
     return saved;
   }
 
-  function replaceLedger(next, options) {
+  function replaceLedger(next, { restoring = false, ...options } = {}) {
     const saved = commitState(next, options);
+    view.flashId = null;
+    if (restoring) return saved;
     view.visibleLimit = PAGE_SIZE;
     view.confirm = null;
     view.clear = null;
@@ -549,17 +615,19 @@ export function createLedgerStore({
     view.statementCustomer = "";
     view.statementDraft = "";
     view.ledgerRevision += 1;
-    view.flashId = null;
     return saved;
   }
 
   function syncStorage(event) {
     if (desktop || (event.storageArea && event.storageArea !== storage)) return;
-    if (event.key === LAST_BACKUP_KEY || event.key === null) {
-      view.lastBackup = loadLastBackup(storage);
+    if (event.key === backupKey || event.key === null) {
+      backup = loadBackupInfo(storage, backupKey);
       refresh();
     }
-    if (event.key === STORAGE_KEY || event.key === null) syncLatest();
+    if (event.key === STORAGE_KEY || event.key === null) {
+      if (view.saving) storageChanged = true;
+      else syncLatest();
+    }
   }
 
   function syncLatest(force = false) {
@@ -575,7 +643,7 @@ export function createLedgerStore({
     const result = raw === null ? { ok: true, data: emptyState() } : readLedger(raw);
     if (!result.ok) {
       view.corruptRaw = raw;
-      view.quarantinePending = !saveCorruptRaw(raw, storage);
+      view.quarantinePending = !protectCorrupt(raw);
       view.conflict = true;
       setMessage("其他窗口的账本读不出来，请先下载原始损坏数据。", "bad");
       return;
@@ -585,14 +653,26 @@ export function createLedgerStore({
       refresh();
       return;
     }
-    const draft = !force && view.form;
+    const editing = view.editing;
+    // Entries created on this page may list fields in a different order from
+    // the same normalized records read from storage.
+    const original = editing && recordsFor(editing.type).find(r => r.id === editing.id);
+    const latest = editing && result.data[listKey(editing.type)].find(r => r.id === editing.id);
+    const unchanged = !editing || (original && latest && Object.keys(original).length === Object.keys(latest).length &&
+      Object.keys(original).every(key => original[key] === latest[key]));
+    const draft = unchanged && view.form;
+    const specDraft = view.specDraft;
     expectedRaw = raw;
     view.conflict = false;
     view.readError = false;
     view.lastModified = result.lastModified ?? null;
     view.lastPayment = result.lastPayment ?? "unpaid";
     replaceLedger(result.data, { external: true });
-    if (draft) view.form = draft;
+    if (draft) {
+      view.form = draft;
+      view.editing = editing;
+    }
+    view.specDraft = specDraft;
     view.dataMessage = "";
     setMessage("已同步其他窗口的最新账本。");
   }
@@ -600,10 +680,34 @@ export function createLedgerStore({
   function reloadLatest() {
     requestConfirm({
       title: "读取最新账本",
-      message: "当前草稿和未保存的改动将被替换。需要保留时，请先导出备份。",
+      message: "未保存的账目将被最新账本替换。页面备份只含已提交的账目，不含表单草稿。" +
+        (view.editing ? "若正在编辑的记录已被改动或删除，草稿将被清除，请先下载草稿。" : ""),
       confirmLabel: "读取最新账本",
       onConfirm: () => syncLatest(true),
     });
+  }
+
+  function retryRead() {
+    if (!view.readError) return;
+    requestConfirm({
+      title: "重新读取账本",
+      message: "将重新加载页面。未保存的记录和草稿会丢失。请先下载需要保留的页面备份和草稿。",
+      confirmLabel: "重新加载",
+      onConfirm: () => window.location.reload(),
+    });
+  }
+
+  function exportDraft() {
+    if (!view.form) return;
+    const kind = kindForTab(view.tab);
+    const { date, supplier, customer, spec, quantity, unitPrice, payment, amountReceived, amountPaid, note } = view.form;
+    const lines = [`${labelFor(kind)}草稿（未提交）`, date, supplier || customer, spec, `数量 ${quantity}`];
+    if (kind !== "loss") {
+      lines.push(`单价 ${unitPrice}`, payment === "paid" ? "已结清" :
+        kind === "sale" ? `已收 ${amountReceived || "0"}` : `已付 ${amountPaid || "0"}`);
+    }
+    lines.push(`备注 ${note}`);
+    download(lines.join("\n"), "text/plain;charset=utf-8", `螃蟹账本-未提交草稿-${todayISO()}.txt`);
   }
 
   function commitRecords(key, next, record, message) {
@@ -618,6 +722,12 @@ export function createLedgerStore({
       ...book,
       [key]: next,
     }, { undoable: editing });
+    if (editing && next.length > view.visibleLimit) {
+      const select = { purchases, sales, losses }[key];
+      const rows = select(next, view.filters[view.editing.type] ?? EMPTY_FILTER);
+      const index = rows.findIndex(row => row.id === record.id);
+      if (index >= view.visibleLimit) view.visibleLimit = Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE;
+    }
     view.editing = null;
     view.error = "";
     view.form = null;
@@ -716,7 +826,8 @@ export function createLedgerStore({
     if (type !== "purchase" && type !== "sale" && type !== "loss") return;
     const list = recordsFor(type);
     if (!list.some((row) => row.id === id)) return;
-    view.visibleLimit = PAGE_SIZE;
+    if (view.tab !== tabForEditing(type)) view.visibleLimit = PAGE_SIZE;
+    if (undo?.rename) undo.rename.form = false;
     view.tab = tabForEditing(type);
     view.editing = { type, id };
     view.error = "";
@@ -794,12 +905,20 @@ export function createLedgerStore({
       exportedAt: now.toISOString(),
     };
     download(`${JSON.stringify(payload, null, 2)}\n`, "application/json", `螃蟹账本-${todayISO()}.json`);
-    if (view.conflict) {
-      setDataMessage("已导出当前页面的备份。其他窗口的新账本未被覆盖。", "info");
+    let current = false;
+    try {
+      current = !view.readError && !view.missing && !view.unsaved && !view.conflict && !view.quarantinePending &&
+        !(view.corruptRaw !== null && (expectedRaw === null || view.corruptRaw === expectedRaw)) &&
+        loadRaw(storage, desktop) === expectedRaw;
+    } catch {
+      view.readError = true;
+    }
+    if (!current) {
+      setDataMessage("已开始下载当前页面的临时副本，不含未提交的表单草稿。未更新正式备份时间。", "info");
       return;
     }
-    view.lastBackup = payload.exportedAt;
-    const saved = saveLastBackup(view.lastBackup, storage);
+    const saved = saveLastBackup(payload.exportedAt, storage, backupKey, view.lastModified);
+    if (saved) backup = { date: payload.exportedAt, modified: view.lastModified };
     setDataMessage(saved ? "已开始下载备份。" : "已开始下载备份，但备份日期没能存下。", saved ? "good" : "bad");
   }
 
@@ -828,23 +947,40 @@ export function createLedgerStore({
       setDataMessage(result.error, "bad");
       return;
     }
-    if (dialogOpen()) {
-      setDataMessage("还有操作等待确认。请先处理弹窗，再重新导入备份。", "bad");
+    if (dialogOpen() || view.saving) {
+      setDataMessage("还有操作等待确认或保存。请处理完毕后重新导入备份。", "bad");
       return;
     }
-    if (!hasUserData()) return applyBackup(result.data);
+    if (!hasUserData() && !view.missing) return writeAction(applyBackup)(result.data);
     requestConfirm({
       title: "导入备份",
-      message: "导入会用文件里的账替换现在这个浏览器里的账。确定导入吗？",
+      message: view.missing ? "当前目录没有主账本。确认用所选备份恢复到账本文件？" :
+        "导入会用文件里的账替换当前账本。确定导入吗？",
       confirmLabel: "确认导入",
       onConfirm: () => applyBackup(result.data),
     });
   }
 
   function applyBackup(data) {
+    view.missing = false;
     const saved = replaceLedger(data);
     const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
     setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
+  }
+
+  function newDesktopLedger() {
+    if (!view.missing) return;
+    requestConfirm({
+      title: "新建空账本",
+      message: "将从空账本开始，当前页面的临时记录会被替换。若要恢复旧账，请取消并导入备份。",
+      confirmLabel: "确认新建",
+      onConfirm() {
+        view.missing = false;
+        const saved = replaceLedger(emptyState(), { keepOnFailure: false });
+        view.missing = !saved;
+        setMessage(saved ? "已在此目录新建空账本。" : "新建失败，请检查目录后重试。", saved ? "good" : "bad");
+      },
+    });
   }
 
   function addSpec(raw) {
@@ -894,7 +1030,10 @@ export function createLedgerStore({
   }
 
   function typeContact(value) {
-    view.contact = { ...view.contact, value, error: "" };
+    const { name, field } = view.contact;
+    const target = value.trim();
+    const merge = !!name && target !== name && hasContactHistory(state, field, target);
+    view.contact = { ...view.contact, value, merge, error: "" };
     refresh();
   }
 
@@ -913,14 +1052,22 @@ export function createLedgerStore({
       refresh();
       return;
     }
-    const merged = (field === "customer" ? state.customers : state.suppliers).includes(target);
+    const merged = hasContactHistory(state, field, target);
     if (!commitState(next, { keepOnFailure: false, undoable: !!name })) {
       view.contact = { ...view.contact, error: "本地没能保存，名单没有改动。" };
       refresh();
       return;
     }
     if (name) {
-      if (view.form?.[field] === name) view.form = { ...view.form, [field]: target };
+      const rename = {
+        field, name, target,
+        form: view.form?.[field] === name,
+        statement: field === "customer" && view.statementCustomer === name,
+        filter: field === "customer" && view.filters.sale?.customer === name,
+      };
+      undo.rename = rename;
+      if (rename.form) view.form = { ...view.form, [field]: target };
+      if (rename.filter) view.filters.sale = { ...view.filters.sale, customer: target };
       if (field === "customer") {
         if (view.statementCustomer === name) view.statementCustomer = target;
         if (view.statementDraft === name) view.statementDraft = target;
@@ -945,16 +1092,19 @@ export function createLedgerStore({
   }
 
   function openStatement(customer) {
+    if (undo?.rename) undo.rename.statement = false;
     view.statementCustomer = customer;
     view.statementDraft = customer;
     setAccountsView("statement");
   }
 
   function openCustomerSales(customer, owedOnly = false) {
+    if (undo?.rename) undo.rename.filter = false;
     view.filters = {
       ...view.filters,
       sale: {
-        query: customer,
+        customer,
+        query: "",
         from: view.range.from,
         to: view.range.to,
         owedOnly,
@@ -1072,8 +1222,8 @@ export function createLedgerStore({
       quantity: legacy ? "" : String(record.quantity),
       unitPrice: legacy || editing.type === "loss" ? "" : String(record.unitPrice),
       payment: paid ? "paid" : "unpaid",
-      amountPaid: purchase ? String(paidOf(record)) : "",
-      amountReceived: editing.type === "sale" ? String(record.amountReceived ?? 0) : "",
+      amountPaid: purchase && !paid ? String(paidOf(record)) : "",
+      amountReceived: editing.type === "sale" && !paid ? String(record.amountReceived ?? 0) : "",
       note: record.note || "",
     };
   }
@@ -1155,20 +1305,58 @@ export function createLedgerStore({
     return state.specs.length !== defaults.length || state.specs.some((spec, i) => spec !== defaults[i]);
   }
 
+  // Keep reading, comparing and writing in one exclusive section. Never
+  // refresh from a competing tab between a user's click and its version check.
+  function writeAction(action) {
+    if (!writeLock) return action;
+    return async (...args) => {
+      if (view.saving) return;
+      view.saving = true;
+      refresh();
+      let entered = false;
+      try {
+        await writeLock(() => {
+          entered = true;
+          action(...args);
+        });
+      } catch (error) {
+        if (entered) throw error;
+        // Keep ordinary edits recoverable even when the browser blocks both
+        // coordination and storage. Never fall back to an unlocked write.
+        lockUnavailable = true;
+        try {
+          action(...args);
+        } finally {
+          lockUnavailable = false;
+        }
+      } finally {
+        view.saving = false;
+        if (storageChanged) {
+          storageChanged = false;
+          syncLatest();
+        }
+        refresh();
+      }
+    };
+  }
+
   function recordsFor(kind) {
     return state[listKey(kind)];
   }
 
   const actions = {
-    setTab, setAccountsView, filterList, setRange, selectCustomer, changeField, saveEntry, startEdit, cancelEdit,
-    removeRecord, typeSpec, addSpec, removeSpec, loadSample, exportBackup, exportCorruptRaw, importBackup, exportCsv,
-    clearAll, cancelClear, typeClear, submitClear,
-    acceptConfirm, cancelConfirm, undoChange, reloadLatest, showMore, settle,
+    setTab, setAccountsView, filterList, setRange, selectCustomer, changeField, startEdit, cancelEdit,
+    removeRecord, typeSpec, exportBackup, exportDraft, exportCorruptRaw, importBackup, exportCsv,
+    clearAll, cancelClear, typeClear, newDesktopLedger, cancelConfirm, reloadLatest, retryRead, showMore,
     setMetric, setCostMethod, openStatement, openCustomerSales, shareStatement,
-    openContact, cancelContact, typeContact, submitContact, deleteContact,
-    openRepayment, typeRepayment, cancelRepayment, submitRepayment,
+    openContact, cancelContact, typeContact, deleteContact,
+    openRepayment, typeRepayment, cancelRepayment,
+    saveEntry: writeAction(saveEntry), settle: writeAction(settle), undoChange: writeAction(undoChange),
+    submitClear: writeAction(submitClear), acceptConfirm: writeAction(acceptConfirm),
+    submitContact: writeAction(submitContact), submitRepayment: writeAction(submitRepayment),
+    addSpec: writeAction(addSpec), removeSpec: writeAction(removeSpec), loadSample: writeAction(loadSample),
   };
-  return { actions, mount, saveSale, getSnapshot, subscribe };
+  return { actions, mount, saveSale: writeAction(saveSale), getSnapshot, subscribe };
 }
 
 function listKey(kind) {

@@ -321,7 +321,8 @@ test("spec removal survives reload, statement dropdown syncs immediately, and cu
   reopened.actions.openCustomerSales("城南饭店", true);
   assert.equal(reopened.getSnapshot().tab, "sale");
   assert.deepEqual(reopened.getSnapshot().filter, {
-    query: "城南饭店",
+    customer: "城南饭店",
+    query: "",
     from: "2026-11-20",
     to: "2026-11-30",
     owedOnly: true,
@@ -331,6 +332,7 @@ test("spec removal survives reload, statement dropdown syncs immediately, and cu
   fill(reopened.actions, { customer: "新客", spec: "公蟹4两", quantity: "1", unitPrice: "20", payment: "unpaid", amountReceived: "10.005" });
   assert.equal(reopened.getSnapshot().preview.owed, 9.99);
   reopened.actions.saveEntry();
+  assert.equal(storage.read().sales.at(-1).amountReceived, 10.01);
   assert.ok(createLedgerStore({ storage }).getSnapshot().specs.includes("公蟹4两"));
 
   const customEmpty = memory({ ...emptyState(), customers: ["老熟客"] });
@@ -342,4 +344,256 @@ test("spec removal survives reload, statement dropdown syncs immediately, and cu
   assert.ok(guarded.getSnapshot().confirm);
   guarded.actions.cancelConfirm();
   assert.deepEqual(customEmpty.read().customers, ["老熟客"]);
+});
+
+function captureDownloads(t) {
+  const downloads = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement: () => ({ click() {}, remove() {}, select() {} }),
+    execCommand: () => false,
+  };
+  t.mock.method(URL, "createObjectURL", blob => {
+    downloads.push(blob);
+    return "blob:test";
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "document", original);
+    else delete globalThis.document;
+  });
+  return downloads;
+}
+
+test("two simultaneous settlements compare and write under the same exclusive lock", async t => {
+  const storage = memory();
+  const events = new EventTarget();
+  const jobs = [];
+  const writeLock = callback => new Promise(resolve => jobs.push(() => resolve(callback())));
+  const first = createLedgerStore({ storage, writeLock });
+  const second = createLedgerStore({ storage, writeLock, events });
+  const unsubscribe = second.subscribe(() => {});
+  t.after(unsubscribe);
+  const writes = t.mock.method(storage, "setItem");
+  const one = first.actions.settle("sale", "s2");
+  const two = second.actions.settle("sale", "s3");
+  assert.equal(jobs.length, 2);
+  assert.equal(writes.mock.callCount(), 0);
+  jobs.shift()();
+  await one;
+  events.dispatchEvent(Object.assign(new Event("storage"), { key: STORAGE_KEY, storageArea: storage }));
+  assert.ok(second.getSnapshot().saving);
+  jobs.shift()();
+  await two;
+  assert.equal(writes.mock.callCount(), 1);
+  assert.deepEqual(storage.read().sales.slice(1, 3).map(s => s.amountReceived), [960, 1000]);
+  assert.equal(second.getSnapshot().conflict, true);
+  assert.equal(second.getSnapshot().unsaved, true);
+  assert.equal(second.getSnapshot().saving, false);
+  second.actions.setTab("sale");
+  assert.equal(second.getSnapshot().sales.find(r => r.id === "s3").amountReceived, 2400);
+  second.actions.reloadLatest();
+  const load = second.actions.acceptConfirm();
+  jobs.shift()();
+  await load;
+  const retry = second.actions.settle("sale", "s3");
+  jobs.shift()();
+  await retry;
+  assert.deepEqual(storage.read().sales.slice(1, 3).map(s => s.amountReceived), [960, 2400]);
+});
+
+test("if the browser refuses locking, no unlocked save is attempted and edits remain exportable", async t => {
+  const storage = memory();
+  const writes = t.mock.method(storage, "setItem");
+  const writeLock = async () => { throw new Error("access denied"); };
+  const { actions, getSnapshot } = createLedgerStore({ storage, writeLock });
+  await actions.addSpec("未保存规格");
+  assert.ok(!getSnapshot().specs.includes("未保存规格"));
+  actions.setTab("sale");
+  await actions.settle("sale", "s2");
+  assert.ok(getSnapshot().unsaved);
+  assert.equal(getSnapshot().sales.find(row => row.id === "s2").amountReceived, 960);
+  assert.equal(storage.read().sales[1].amountReceived, 0);
+  assert.equal(writes.mock.callCount(), 0);
+});
+
+test("stale, unreadable and unsaved copies never advance another ledger's backup date", async t => {
+  const downloads = captureDownloads(t);
+  const storage = memory();
+  const stale = createLedgerStore({ storage });
+  const current = createLedgerStore({ storage });
+  current.actions.settle("sale", "s2");
+  stale.actions.exportBackup();
+  assert.equal(JSON.parse(await downloads[0].text()).sales[1].amountReceived, 0);
+  assert.equal(storage.getItem(LAST_BACKUP_KEY), null);
+  assert.match(stale.getSnapshot().dataMessage, /临时副本/);
+  stale.actions.settle("sale", "s3");
+  stale.actions.exportBackup();
+  assert.equal(storage.getItem(LAST_BACKUP_KEY), null);
+  current.actions.exportBackup();
+  assert.equal(createLedgerStore({ storage }).getSnapshot().backupReminder, "");
+  current.actions.settle("sale", "s3");
+  assert.match(createLedgerStore({ storage }).getSnapshot().backupReminder, /新改动/);
+  const open = (id, loadLedger = () => storage.getItem(STORAGE_KEY)) =>
+    createLedgerStore({ storage, desktop: { loadLedger, storageInfo: () => ({ id }) } });
+  const blocked = open("a", () => { throw new Error("blocked"); });
+  blocked.actions.exportBackup();
+  assert.equal(open("a").getSnapshot().lastBackup, null);
+  open("a").actions.exportBackup();
+  assert.ok(open("a").getSnapshot().lastBackup);
+  assert.equal(open("b").getSnapshot().lastBackup, null);
+});
+
+test("conflict recovery preserves nonconflicting edits and separately exports unsubmitted text", async t => {
+  const downloads = captureDownloads(t);
+  const storage = memory();
+  const app = createLedgerStore({ storage });
+  const other = createLedgerStore({ storage });
+  app.actions.startEdit("purchase", "p1");
+  app.actions.changeField("note", "未提交的草稿");
+  other.actions.addSpec("新规格");
+  app.actions.addSpec("冲突");
+  app.actions.exportDraft();
+  assert.match(await downloads[0].text(), /未提交的草稿/);
+  app.actions.reloadLatest();
+  assert.match(app.getSnapshot().confirm.message, /不含表单草稿/);
+  app.actions.acceptConfirm();
+  assert.equal(app.getSnapshot().form.note, "未提交的草稿");
+  assert.equal(app.getSnapshot().editing.id, "p1");
+  other.actions.startEdit("purchase", "p1");
+  other.actions.changeField("note", "另一页的更改");
+  other.actions.saveEntry();
+  app.actions.reloadLatest();
+  app.actions.acceptConfirm();
+  assert.equal(app.getSnapshot().editing, null);
+  assert.equal(app.getSnapshot().purchases.find(r => r.id === "p1").note, "另一页的更改");
+});
+
+test("an unrelated sync preserves a draft on a locally created row with different key order", () => {
+  const storage = memory(emptyState());
+  const { actions, getSnapshot } = createLedgerStore({ storage });
+  fill(actions, { supplier: "新供货人", spec: "母蟹", quantity: "1", unitPrice: "50" });
+  actions.saveEntry();
+  const id = getSnapshot().purchases[0].id;
+  actions.startEdit("purchase", id);
+  actions.changeField("note", "临时备注");
+  createLedgerStore({ storage }).actions.addSpec("无关规格");
+  actions.reloadLatest();
+  actions.acceptConfirm();
+  assert.equal(getSnapshot().editing.id, id);
+  assert.equal(getSnapshot().form.note, "临时备注");
+});
+
+test("a backup of the exact current revision stays current across clock skew", t => {
+  captureDownloads(t);
+  const storage = memory({ ...sampleData(), lastModified: new Date(Date.now() + 30000).toISOString() });
+  const app = createLedgerStore({ storage });
+  app.actions.addSpec("今天");
+  app.actions.exportBackup();
+  assert.equal(app.getSnapshot().backupReminder, "");
+  assert.equal(createLedgerStore({ storage }).getSnapshot().backupReminder, "");
+});
+
+test("customer jump isolates exact names and can be cleared without resetting debt or search", async t => {
+  const downloads = captureDownloads(t);
+  const book = sampleData();
+  book.sales = ["张三", "张三丰", "王四"].map((customer, i) =>
+    ({ ...book.sales[1], id: "s" + i, customer, note: i === 2 ? "张三介绍" : "" }));
+  const { actions, getSnapshot } = createLedgerStore({ storage: memory(book) });
+  actions.setTab("accounts");
+  actions.openCustomerSales("张三", true);
+  assert.deepEqual(getSnapshot().sales.map(r => r.customer), ["张三"]);
+  actions.exportCsv("sale");
+  assert.match(getSnapshot().dataMessage, /仅客户「张三」/);
+  const csv = await downloads[0].text();
+  assert.match(csv, /张三,/);
+  assert.doesNotMatch(csv, /张三丰|王四/);
+  actions.filterList("sale", { query: "介绍" });
+  assert.equal(getSnapshot().sales.length, 0);
+  actions.filterList("sale", { customer: "" });
+  assert.deepEqual(getSnapshot().sales.map(r => r.customer), ["王四"]);
+  assert.ok(getSnapshot().filter.owedOnly);
+});
+
+test("undo preserves an unrelated row draft and reverts only automatic contact changes", () => {
+  const { actions, getSnapshot } = createLedgerStore({ storage: memory() });
+  actions.startEdit("sale", "s1");
+  actions.changeField("note", "编辑中");
+  actions.settle("sale", "s2");
+  actions.undoChange();
+  assert.equal(getSnapshot().editing.id, "s1");
+  assert.equal(getSnapshot().form.note, "编辑中");
+  actions.cancelEdit();
+  actions.changeField("customer", "李老板");
+  const merge = () => {
+    actions.openContact("customer", "李老板");
+    actions.typeContact("城南饭店");
+    actions.submitContact();
+    assert.equal(getSnapshot().form.customer, "城南饭店");
+  };
+  merge();
+  actions.changeField("note", "保留手动输入");
+  actions.undoChange();
+  assert.equal(getSnapshot().form.customer, "李老板");
+  assert.equal(getSnapshot().form.note, "保留手动输入");
+  merge();
+  actions.changeField("customer", "新客户");
+  actions.undoChange();
+  assert.equal(getSnapshot().form.customer, "新客户");
+});
+
+test("renaming into a hidden contact warns about merging and undo discards stale sharing text", async t => {
+  captureDownloads(t);
+  const { actions, getSnapshot } = createLedgerStore({ storage: memory() });
+  actions.setTab("sale");
+  actions.deleteContact("customer", "李老板");
+  actions.acceptConfirm();
+  actions.openContact("customer", "城南饭店");
+  actions.typeContact("李老板");
+  assert.equal(getSnapshot().contact.merge, true);
+  actions.submitContact();
+  actions.setTab("accounts");
+  actions.openStatement("李老板");
+  await actions.shareStatement();
+  assert.ok(getSnapshot().statementStatus.text.includes(formatMoney(2360)));
+  actions.undoChange();
+  assert.equal(getSnapshot().statementStatus, null);
+  assert.equal(getSnapshot().statement.totals.owed, 960);
+});
+
+test("switching payment status twice retains typed partial amounts for both kinds of records", () => {
+  const book = sampleData();
+  book.purchases[0].amountPaid = 500;
+  const storage = memory(book);
+  const { actions, getSnapshot } = createLedgerStore({ storage });
+  for (const [kind, id, field, original] of [
+    ["purchase", "p1", "amountPaid", 500],
+    ["sale", "s3", "amountReceived", 1000],
+  ]) {
+    actions.startEdit(kind, id);
+    actions.changeField("payment", "paid");
+    actions.changeField("payment", "unpaid");
+    assert.equal(getSnapshot().form[field], String(original));
+    actions.saveEntry();
+    assert.equal(storage.read()[kind + "s"].find(r => r.id === id)[field], original);
+  }
+});
+
+test("editing an expanded row keeps it visible and highlighted after save", () => {
+  const data = sampleData();
+  data.purchases = Array.from({ length: 101 }, (_, i) => ({ ...data.purchases[0], id: String(i) }));
+  const { actions, getSnapshot } = createLedgerStore({ storage: memory(data) });
+  actions.showMore();
+  const { id } = getSnapshot().purchases[70];
+  actions.startEdit("purchase", id);
+  actions.changeField("note", "新备注");
+  actions.saveEntry();
+  const { purchases, flashId, visibleLimit } = getSnapshot();
+  assert.equal(id, flashId);
+  assert.equal(purchases.slice(0, visibleLimit).find(r => r.id === id).note, "新备注");
+  actions.startEdit("purchase", id);
+  actions.changeField("date", "2020-01-01");
+  actions.saveEntry();
+  assert.equal(getSnapshot().purchases[100].id, id);
+  assert.ok(getSnapshot().visibleLimit > 100);
 });

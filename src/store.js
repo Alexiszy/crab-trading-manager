@@ -1,6 +1,57 @@
 export const STORAGE_KEY = "crab-trade-ledger-v1";
 const CORRUPT_KEY = "crab-trade-ledger-corrupt";
 export const LAST_BACKUP_KEY = "crab-trade-last-backup";
+const MIGRATION_KEY = "crab-trade-desktop-migration";
+
+// The legacy store belongs to the profile, not to any one portable directory.
+// A missing source and a source we cannot read must remain distinguishable.
+export function migrationSource(storage, hasBackups, directory) {
+  if (hasBackups) return { missing: true };
+  if (!storage) throw new Error("无法读取旧账本");
+  const raw = storage.getItem(STORAGE_KEY);
+  if (raw === null) return { raw };
+  const marker = storage.getItem(MIGRATION_KEY);
+  if (marker !== null && marker !== "pending:" + directory) return { missing: true };
+  return { raw };
+}
+
+export function markMigrated(storage, id) {
+  return writeRaw(MIGRATION_KEY, id, storage);
+}
+
+// A readwrite transaction is an origin-wide mutex on browsers without Web Locks.
+// Only the synchronous controller action runs inside it. The ledger stays in
+// localStorage so existing offline installations keep their data.
+function transactionLock(action) {
+  return new Promise((resolve, reject) => {
+    const request = globalThis.indexedDB.open(STORAGE_KEY + "-lock", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("writer");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const tx = db.transaction("writer", "readwrite");
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore("writer").get(0).onsuccess = () => {
+          try {
+            resolve(action());
+          } catch (error) {
+            reject(error);
+          }
+        };
+      } catch (error) {
+        reject(error);
+      } finally {
+        db.close();
+      }
+    };
+  });
+}
+
+export function browserWriteLock(action) {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(STORAGE_KEY, action) : transactionLock(action);
+}
 
 export function browserStorage() {
   try {
@@ -53,13 +104,24 @@ export function saveState(next, expected, storage = browserStorage(), desktop = 
   }
 }
 
-export function loadLastBackup(storage = browserStorage()) {
-  const date = readRaw(LAST_BACKUP_KEY, storage);
-  return date && Number.isFinite(Date.parse(date)) ? date : null;
+export function loadBackupInfo(storage, key) {
+  const raw = readRaw(key, storage);
+  if (!raw) return null;
+  try {
+    // Before version-bound reminders, this key contained just an ISO timestamp.
+    const info = raw.startsWith("{") ? JSON.parse(raw) : { date: raw };
+    return typeof info.date === "string" && Number.isFinite(Date.parse(info.date)) ? info : null;
+  } catch {
+    return null;
+  }
 }
 
-export function saveLastBackup(date, storage = browserStorage()) {
-  return writeRaw(LAST_BACKUP_KEY, date, storage);
+export function loadLastBackup(storage = browserStorage()) {
+  return loadBackupInfo(storage, LAST_BACKUP_KEY)?.date ?? null;
+}
+
+export function saveLastBackup(date, storage = browserStorage(), key = LAST_BACKUP_KEY, modified) {
+  return writeRaw(key, modified === undefined ? date : JSON.stringify({ date, modified }), storage);
 }
 
 export function backupReminder(modified, backup, hasRecords, now = Date.now()) {

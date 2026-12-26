@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { m as motion, useReducedMotion } from "motion/react";
 import clsx from "clsx";
 
-export const spring = { type: "spring", stiffness: 410, damping: 33 };
+export const spring = { type: "spring", stiffness: 420, damping: 36 };
+
 export function AnimatedTabs({ items, value, onChange, accounts = false }) {
   const id = useId();
   const group = accounts ? "accounts" : "tab";
@@ -25,7 +26,7 @@ export function AnimatedTabs({ items, value, onChange, accounts = false }) {
             />
           )}
           <span className="relative flex items-center justify-center gap-2">
-            {Icon && <Icon size={19} />}
+            {Icon && <Icon size={18} strokeWidth={1.9} />}
             {label}
           </span>
         </button>
@@ -41,7 +42,7 @@ export function SlidingNumber({ children }) {
       <motion.span
         className="block"
         key={children}
-        initial={reduced ? false : { y: "55%" }}
+        initial={reduced ? false : { y: "35%" }}
         animate={{ y: 0 }}
         transition={spring}
       >
@@ -52,22 +53,8 @@ export function SlidingNumber({ children }) {
 }
 
 export function SpotlightCard({ className, children, ...props }) {
-  const reduced = useReducedMotion();
-  const frame = useRef(null);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
-  function track({ clientX, clientY, currentTarget }) {
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      const rect = currentTarget.getBoundingClientRect();
-      currentTarget.style.setProperty("--spot", `${clientX - rect.left}px ${clientY - rect.top}px`);
-    });
-  }
   return (
-    <section
-      {...props}
-      className={clsx("card min-w-0", className)}
-      onPointerMove={reduced ? undefined : track}
-    >
+    <section {...props} className={clsx("card min-w-0", className)}>
       {children}
     </section>
   );
@@ -94,7 +81,7 @@ export function RippleButton({ children, className, type = "button", onClick, ..
       type={type}
       className={clsx("relative overflow-hidden", className)}
       onClick={click}
-      whileTap={{ scale: 0.97 }}
+      whileTap={{ scale: 0.985 }}
       transition={spring}
     >
       {children}
@@ -104,9 +91,9 @@ export function RippleButton({ children, className, type = "button", onClick, ..
           key={id}
           className="ripple"
           style={{ left: x, top: y }}
-          initial={{ scale: 0, opacity: 0.23 }}
+          initial={{ scale: 0, opacity: 0.14 }}
           animate={{ scale: 1, opacity: 0 }}
-          transition={{ duration: 0.55, ease: "easeOut" }}
+          transition={{ duration: 0.45, ease: "easeOut" }}
           onAnimationComplete={() => setRipples((prev) => prev.filter((r) => r.id !== id))}
         />
       ))}

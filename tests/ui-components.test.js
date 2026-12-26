@@ -8,7 +8,7 @@ import { emptyState, inventorySummary, JIN, sampleData } from "../src/ledger.js"
 import { createLedgerStore } from "../src/main.js";
 import { STORAGE_KEY } from "../src/store.js";
 
-let Records, Inventory, Stats, Accounts, ErrorBoundary;
+let App, Entry, Records, Inventory, Stats, Accounts, ErrorBoundary;
 before(async () => {
   // Skip dev plugins, including React Refresh's explicit client prebundles.
   const server = await createServer({
@@ -19,6 +19,8 @@ before(async () => {
   });
   try {
     assert.ok(Object.values(server.environments).every(env => !env.depsOptimizer), "SSR must not write shared Vite deps");
+    ({ App } = await server.ssrLoadModule("/src/view.jsx"));
+    ({ Entry } = await server.ssrLoadModule("/src/components/Entry.jsx"));
     ({ Records } = await server.ssrLoadModule("/src/components/Records.jsx"));
     ({ Inventory, Stats } = await server.ssrLoadModule("/src/components/Inventory.jsx"));
     ({ Accounts } = await server.ssrLoadModule("/src/components/Accounts.jsx"));
@@ -170,4 +172,38 @@ test("accounts preserve double-spaced customer option values, render settlement 
   assert.match(crashHtml, /账本页面遇到了问题/);
   assert.match(crashHtml, /下载本地原始数据/);
   assert.match(crashHtml, /测试提示/);
+});
+
+test("inventory page places stock above loss history, folds optional notes, and highlights unpaid totals", () => {
+  const { actions, getSnapshot } = openLedger(sampleData());
+
+  const entryHtml = render(Entry, { model: getSnapshot(), actions, kind: "purchase", noun: "进货" });
+  assert.match(entryHtml, /<details class="note-fold"><summary>＋ 添加备注（选填）<\/summary>/);
+
+  actions.setTab("sale");
+  actions.filterList("sale", { owedOnly: true });
+  const debtSales = render(Records, { model: getSnapshot(), actions, kind: "sale", noun: "卖货" });
+  assert.ok(debtSales.includes("还欠合计 · 找到 4 笔"));
+  assert.ok(debtSales.includes(formatMoney(3730)));
+  assert.ok(debtSales.includes(formatMoney(4930)));
+  assert.ok(debtSales.includes(formatMoney(1200)));
+  assert.match(debtSales, /<details class="more-menu"/);
+
+  actions.setTab("inventory");
+  const collapsed = render(App, { model: getSnapshot(), actions });
+  assert.ok(collapsed.indexOf("当前库存") < collapsed.indexOf("损耗记录"));
+  assert.match(collapsed, /id="toggle-loss-entry"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(collapsed, /id="entry-form"/);
+
+  actions.startEdit("loss", "l1");
+  const editing = render(App, { model: getSnapshot(), actions });
+  assert.match(editing, /id="toggle-loss-entry"[^>]*aria-expanded="true"/);
+  assert.match(editing, /修改这笔损耗/);
+  assert.match(editing, /id="entry-form"/);
+
+  actions.setTab("stats");
+  const singleMonthStats = render(Stats, { ...getSnapshot(), actions });
+  assert.match(singleMonthStats, /class="chart-stage is-compact"/);
+  assert.match(singleMonthStats, /class="axis"/);
+  assert.match(singleMonthStats, /class="bar-tag/);
 });

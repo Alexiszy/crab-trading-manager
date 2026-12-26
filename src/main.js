@@ -3,6 +3,7 @@ import {
   addContact,
   addSavedSpec,
   amountOwed,
+  amountPayable,
   createCostBasis,
   hasContactHistory,
   paidOf,
@@ -195,6 +196,15 @@ export function createLedgerStore({
   const losses = filtered();
   const purchaseTotal = memo(sumTotals);
   const saleTotal = memo(sumTotals);
+  const purchaseOwed = memo((rows) => sumMoney(rows.map(amountPayable)));
+  const saleOwed = memo((rows) => sumMoney(rows.map(amountOwed)));
+  const statsSummary = memo((rows) => ({
+    profit: sumMoney(rows.map((row) => row.profit)),
+    revenue: sumMoney(rows.map((row) => row.revenue)),
+    cost: sumMoney(rows.map((row) => row.cost)),
+    sold: roundQty(rows.reduce((sum, row) => sum + row.sold, 0)),
+    purchased: roundQty(rows.reduce((sum, row) => sum + row.purchased, 0)),
+  }));
   const lossCosts = memo(withLossCosts);
   const legacy = memo((book, filter) => {
     let count = 0;
@@ -265,10 +275,14 @@ export function createLedgerStore({
       case "purchase":
         model.purchases = purchases(state.purchases, model.filter);
         model.purchaseTotal = purchaseTotal(model.purchases);
+        model.purchaseOwed = purchaseOwed(model.purchases);
+        model.purchasePaid = sumMoney([model.purchaseTotal, -model.purchaseOwed]);
         break;
       case "sale":
         model.sales = sales(state.sales, model.filter);
         model.saleTotal = saleTotal(model.sales);
+        model.saleOwed = saleOwed(model.sales);
+        model.saleReceived = sumMoney([model.saleTotal, -model.saleOwed]);
         break;
       case "inventory":
         model.inventory = inventory(state.purchases, state.sales, state.losses, basis());
@@ -276,6 +290,7 @@ export function createLedgerStore({
         break;
       case "stats":
         model.months = months(state.purchases, state.sales, state.losses, basis());
+        model.statsSummary = statsSummary(model.months);
         break;
       case "accounts":
         model.accounts = accounts(state.purchases, state.sales, model.range, state.losses, basis());

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { m as motion } from "motion/react";
 import {
   PackagePlus,
@@ -47,7 +47,7 @@ function ConfirmDialog({ id = "confirm", title, message, confirmLabel, onSubmit,
       aria-describedby={id + "-description"}
     >
       <motion.form
-        initial={{ scale: 0.96, y: 12 }}
+        initial={{ scale: 0.97, y: 8 }}
         animate={{ scale: 1, y: 0 }}
         transition={spring}
         onSubmit={(e) => {
@@ -120,11 +120,21 @@ function RepaymentDialog({ repayment, actions }) {
     >
       <label>
         本次收到（元）
-        <input id="repayment-amount" ref={field} autoFocus autoComplete="off" inputMode="decimal"
-          value={value} onChange={e => actions.typeRepayment(e.target.value)}
-          aria-invalid={!!error} aria-describedby="repayment-error" />
+        <input
+          id="repayment-amount"
+          ref={field}
+          autoFocus
+          autoComplete="off"
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => actions.typeRepayment(e.target.value)}
+          aria-invalid={!!error}
+          aria-describedby="repayment-error"
+        />
       </label>
-      <p id="repayment-error" className="warn" role="alert">{error}</p>
+      <p id="repayment-error" className="warn" role="alert">
+        {error}
+      </p>
     </ConfirmDialog>
   );
 }
@@ -148,7 +158,7 @@ function ContactDialog({ model, actions }) {
           autoFocus
           maxLength={40}
           value={value}
-          onChange={e => actions.typeContact(e.target.value)}
+          onChange={(e) => actions.typeContact(e.target.value)}
           aria-describedby="contact-feedback"
         />
       </label>
@@ -169,7 +179,7 @@ function Data({ model: m, actions }) {
       <div className="data-bar">
         <h2>
           <Database />
-          数据
+          数据与备份
         </h2>
         <Button id="load-sample" onClick={actions.loadSample}>
           <BookOpenCheck />
@@ -233,35 +243,51 @@ function Data({ model: m, actions }) {
     </Card>
   );
 }
+
 export function App({ model: m, actions }) {
   const kind = m.tab === "inventory" ? "loss" : m.tab;
   const props = { model: m, actions, kind, noun: labels[kind] };
+  const [lossOpen, setLossOpen] = useState(false);
+  const editingLoss = m.editing?.type === "loss";
+  const showLossEntry = lossOpen || editingLoss || Boolean(m.error);
+
   useEffect(() => {
     if (!m.editing) window.scrollTo(0, 0);
   }, [m.tab, m.accountsView]);
+
   return (
     <div className="page" aria-busy={m.saving} inert={m.saving}>
-      <header>
-        <div className="flex items-center gap-3">
-          <img width="46" height="46" src="./favicon.svg" alt="" />
-          <h1>螃蟹交易管理</h1>
+      <header className="topbar">
+        <div className="brand">
+          <img width="42" height="42" src="./favicon.svg" alt="" />
+          <div>
+            <h1>螃蟹交易管理</h1>
+            <p className="brand-sub">水产进销存与往来账本</p>
+          </div>
         </div>
         <div className="backup">
-          <div>
-            数据只保存在当前设备本地，记得常导出备份。
-            <p>上次备份：{m.lastBackup ? formatDate(m.lastBackup) : "还没备份"}</p>
-            {m.backupReminder && <p className="warn font-semibold" role="status">{m.backupReminder}</p>}
-          </div>
+          {m.backupReminder ? (
+            <span className="backup-pill is-due" role="status">
+              {m.backupReminder}
+              {m.lastBackup ? ` · 上次 ${formatDate(m.lastBackup)}` : ""}
+            </span>
+          ) : (
+            <span className={m.lastBackup ? "backup-pill is-ok" : "backup-pill"}>
+              {m.lastBackup ? `已备份 · ${formatDate(m.lastBackup)}` : "本机保存"}
+            </span>
+          )}
           <a href="#data-section">
-            <ShieldCheck size={17} />
-            数据/备份
+            <ShieldCheck size={16} />
+            数据备份
           </a>
         </div>
       </header>
       <AnimatedTabs items={tabs} value={m.tab} onChange={actions.setTab} />
       {m.missing && (
         <div className="status status-bad flex flex-wrap items-center gap-3" role="alert">
-          <span className="grow">当前目录缺少账本文件，已暂停写入。请核对原目录或从 backups 文件夹导入备份。原有旧账不会自动重复迁移。</span>
+          <span className="grow">
+            当前目录缺少账本文件，已暂停写入。请核对原目录或从 backups 文件夹导入备份。原有旧账不会自动重复迁移。
+          </span>
           <a href="#data-section">导入备份</a>
           <Button onClick={actions.newDesktopLedger}>新建空账本</Button>
         </div>
@@ -269,9 +295,11 @@ export function App({ model: m, actions }) {
       {(m.conflict || m.readError || m.unsaved) && (
         <div className="status status-bad flex flex-wrap items-center gap-3" role="alert">
           <span className="grow">
-            {m.readError ? "账本读取或迁移失败，已暂停写入。请检查存储权限和可用空间。桌面版还可检查数据目录中的 recovery 文件夹。"
-              : m.conflict ? "其他窗口已更改账本。为防止覆盖，当前页面已暂停写入。"
-              : "当前改动尚未存入本地。离开前请先导出备份。"}
+            {m.readError
+              ? "账本读取或迁移失败，已暂停写入。请检查存储权限和可用空间。桌面版还可检查数据目录中的 recovery 文件夹。"
+              : m.conflict
+                ? "其他窗口已更改账本。为防止覆盖，当前页面已暂停写入。"
+                : "当前改动尚未存入本地。离开前请先导出备份。"}
           </span>
           <Button onClick={actions.exportBackup}>备份当前页面</Button>
           {m.form && <Button onClick={actions.exportDraft}>下载未提交草稿</Button>}
@@ -293,27 +321,64 @@ export function App({ model: m, actions }) {
         {m.tab === "accounts" ? (
           <Accounts {...props} />
         ) : m.tab === "stats" ? (
-          <Stats months={m.months} metric={m.metric} costMethod={m.costMethod} actions={actions} />
+          <Stats
+            months={m.months}
+            statsSummary={m.statsSummary}
+            metric={m.metric}
+            costMethod={m.costMethod}
+            actions={actions}
+          />
+        ) : m.tab === "inventory" ? (
+          <>
+            {m.inventory && (
+              <Inventory
+                inventory={m.inventory}
+                costMethod={m.costMethod}
+                lossOpen={showLossEntry}
+                onToggleLoss={() => {
+                  if (editingLoss) {
+                    actions.cancelEdit();
+                    setLossOpen(false);
+                  } else {
+                    setLossOpen((open) => !open);
+                  }
+                }}
+              />
+            )}
+            {showLossEntry ? (
+              <div className="workspace">
+                <Entry
+                  {...props}
+                  onCollapse={editingLoss ? undefined : () => setLossOpen(false)}
+                />
+                <Records {...props} />
+              </div>
+            ) : (
+              <Records {...props} />
+            )}
+          </>
         ) : (
           <>
             <div className="workspace">
               <Entry {...props} />
               <Records {...props} />
             </div>
-            {m.tab !== "inventory" && (
-              <ContactList kind={kind} names={kind === "purchase" ? m.suppliers : m.customers} actions={actions} />
-            )}
+            <ContactList kind={kind} names={kind === "purchase" ? m.suppliers : m.customers} actions={actions} />
             {m.tab === "purchase" && <Specs {...props} />}
-            {m.inventory && <Inventory inventory={m.inventory} costMethod={m.costMethod} />}
           </>
         )}
       </main>
       <Legacy {...props} />
       <Data {...props} />
       {m.canUndo && (
-        <div role="status" className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-stone-800 px-4 py-2 whitespace-nowrap text-white shadow-lg">
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-stone-800 px-4 py-2 whitespace-nowrap text-white shadow-lg"
+        >
           已更新账本
-          <Button id="undo-change" className="text-stone-900" onClick={actions.undoChange}>撤销</Button>
+          <Button id="undo-change" className="text-stone-900" onClick={actions.undoChange}>
+            撤销
+          </Button>
         </div>
       )}
       {m.contact && <ContactDialog {...props} />}

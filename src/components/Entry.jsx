@@ -39,31 +39,57 @@ const Choices = memo(function Choices({ values, name, actions, empty }) {
   );
 });
 
-export function Entry({ model: m, actions, kind, noun }) {
+export function Entry({ model: m, actions, kind, noun, onCollapse }) {
   const { form: f, editRecord: record, preview } = m;
   const purchase = kind === "purchase",
     loss = kind === "loss",
     amountField = purchase ? "amountPaid" : "amountReceived",
     who = purchase ? "supplier" : "customer";
   const card = useRef(null);
+  const noteInput = useRef(null);
+  const [noteOpen, setNoteOpen] = useState(Boolean(f.note));
+
+  useEffect(() => {
+    setNoteOpen(Boolean(f.note));
+  }, [record?.id, kind]);
+
+  useEffect(() => {
+    if (m.flashId && !f.note) setNoteOpen(false);
+  }, [m.flashId, f.note]);
+
   useEffect(() => {
     if (record) {
       card.current.focus({ preventScroll: true });
       card.current.scrollIntoView({ block: "start" });
     }
   }, [record]);
+
   const field = (name) => ({
     name,
     value: f[name],
     onChange: (e) => actions.changeField(name, e.target.value),
   });
+
   return (
     <Card ref={card} tabIndex={-1} className={record ? "editing-form" : ""}>
-      <h2>
-        <PenLine />
-        {record ? "修改这笔" : "记一笔"}
-        {noun}
-      </h2>
+      {onCollapse ? (
+        <div className="line mb-3 border-none p-0">
+          <h2 className="mb-0">
+            <PenLine />
+            {record ? "修改这笔" : "记一笔"}
+            {noun}
+          </h2>
+          <Button className="btn-sm" onClick={onCollapse}>
+            收起
+          </Button>
+        </div>
+      ) : (
+        <h2>
+          <PenLine />
+          {record ? "修改这笔" : "记一笔"}
+          {noun}
+        </h2>
+      )}
       {record && (
         <p className="status">
           {isLegacyCount(record) ? "正在补录" : "正在修改"} {formatMonthDay(record.date)}{" "}
@@ -150,20 +176,14 @@ export function Entry({ model: m, actions, kind, noun }) {
           </p>
         )}
         {!loss && (
-          <label>
-            备注（可以不填）
-            <input {...field("note")} maxLength={80} placeholder="例如：送货地点、批次" />
-          </label>
-        )}
-        {!loss && (
           <div className="pair payment">
             <fieldset>
               <legend>{purchase ? "付款情况" : "收款情况"}</legend>
-              <div className="flex gap-3 mt-3">
+              <div className="payment-options">
                 {["unpaid", "paid"].map((value, i) => (
                   <label key={value}>
                     <input type="radio" {...field("payment")} value={value} checked={f.payment === value} />{" "}
-                    {purchase ? (i ? "已付清" : "未付清") : (i ? "已收款" : "未收款")}
+                    {purchase ? (i ? "已付清" : "未付清") : i ? "已收款" : "未收款"}
                   </label>
                 ))}
               </div>
@@ -180,17 +200,42 @@ export function Entry({ model: m, actions, kind, noun }) {
             </label>
           </div>
         )}
-        <div className="total-line">
-          {loss ? "按平均进价" : "本笔合计"}
-          <strong id="total-preview">
-            <SlidingNumber>{formatMoney(preview.total)}</SlidingNumber>
-          </strong>
-        </div>
-        {preview.owed > 0 && (
-          <p className="hint warn" role="status" id="balance-preview">
-            {purchase ? "本笔将记为应付 " : "本笔将记为欠款 "}{formatMoney(preview.owed)}
-          </p>
+        {!loss && (
+          <details
+            className="note-fold"
+            open={noteOpen || Boolean(f.note)}
+            onToggle={(e) => {
+              const open = e.currentTarget.open;
+              setNoteOpen(open);
+              if (open && !f.note) noteInput.current?.focus();
+            }}
+          >
+            <summary>{f.note ? "备注" : "＋ 添加备注（选填）"}</summary>
+            <label>
+              <span className="sr-only">备注（可以不填）</span>
+              <input
+                ref={noteInput}
+                {...field("note")}
+                maxLength={80}
+                placeholder="例如：送货地点、批次"
+              />
+            </label>
+          </details>
         )}
+        <div className="total-box">
+          <div className="total-line">
+            <span>{loss ? "按平均进价" : "本笔合计"}</span>
+            <strong id="total-preview">
+              <SlidingNumber>{formatMoney(preview.total)}</SlidingNumber>
+            </strong>
+          </div>
+          {preview.owed > 0 && (
+            <p className="hint" role="status" id="balance-preview">
+              {purchase ? "本笔将记为应付 " : "本笔将记为欠款 "}
+              {formatMoney(preview.owed)}
+            </p>
+          )}
+        </div>
         {loss && (
           <p className="hint">
             {m.costMethod === "moving"
@@ -229,23 +274,34 @@ export const ContactList = memo(function ContactList({ names, actions, kind }) {
   const label = purchase ? "供货人" : "客户";
   return (
     <Card>
-      <div className="line">
-        <h2 className="mb-0"><Users />{label}名单 <small>共 {names.length} 位</small></h2>
-        <Button onClick={() => actions.openContact(field)}><Plus size={16} />添加{label}</Button>
+      <div className="line p-0 border-none">
+        <h2 className="mb-0">
+          <Users />
+          {label}名单 <small>共 {names.length} 位</small>
+        </h2>
+        <Button onClick={() => actions.openContact(field)}>
+          <Plus size={16} />
+          添加{label}
+        </Button>
       </div>
       {names.length > 0 && (
-        <details className="contact-manage mt-3" onToggle={e => setExpanded(e.currentTarget.open)}>
+        <details className="contact-manage mt-3" onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <summary className="w-fit">管理名单</summary>
           <p className="hint mt-3">重命名会同步更新历史账目。改成已有的名字可合并，移除只影响名单。</p>
-          {expanded && names.map(name => (
-            <div className="line" key={name}>
-              <strong>{name}</strong>
-              <div className="controls">
-                <button type="button" onClick={() => actions.openContact(field, name)}>重命名 / 合并</button>
-                <button type="button" className="danger" onClick={() => actions.deleteContact(field, name)}>移除</button>
+          {expanded &&
+            names.map((name) => (
+              <div className="line" key={name}>
+                <strong>{name}</strong>
+                <div className="controls">
+                  <button type="button" onClick={() => actions.openContact(field, name)}>
+                    重命名 / 合并
+                  </button>
+                  <button type="button" className="danger" onClick={() => actions.deleteContact(field, name)}>
+                    移除
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </details>
       )}
     </Card>

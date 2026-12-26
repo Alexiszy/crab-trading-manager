@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { m as motion } from "motion/react";
-import { ListFilter } from "lucide-react";
+import { Ellipsis, ListFilter } from "lucide-react";
 import clsx from "clsx";
 import { amountOwed, amountPayable, lineTotal } from "../ledger.js";
 import { formatMoney, formatQty, formatDate } from "../format.js";
@@ -9,6 +9,30 @@ import { spring, SpotlightCard as Card, SlidingNumber } from "./ui";
 
 function Controls({ kind, id, editing, actions, legacy, owed }) {
   const isEditing = editing?.type === kind && editing.id === id;
+  if (legacy) {
+    return (
+      <div className="controls">
+        <button
+          type="button"
+          disabled={isEditing}
+          data-edit={kind}
+          data-id={id}
+          onClick={() => actions.startEdit(kind, id)}
+        >
+          补录斤数
+        </button>
+        <button
+          type="button"
+          className="danger"
+          onClick={() => actions.removeRecord(kind, id)}
+          data-delete={kind}
+          data-id={id}
+        >
+          删除
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="controls">
       {owed > 0 && kind === "sale" && (
@@ -33,27 +57,48 @@ function Controls({ kind, id, editing, actions, legacy, owed }) {
           {kind === "sale" ? "收齐" : "付清"}
         </button>
       )}
-      <button
-        type="button"
-        disabled={isEditing}
-        data-edit={kind}
-        data-id={id}
-        onClick={() => actions.startEdit(kind, id)}
+      <details
+        className="more-menu"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) {
+            e.currentTarget.open = false;
+          }
+        }}
       >
-        {legacy ? "补录斤数" : "修改"}
-      </button>
-      <button
-        type="button"
-        className="danger"
-        onClick={() => actions.removeRecord(kind, id)}
-        data-delete={kind}
-        data-id={id}
-      >
-        删除
-      </button>
+        <summary aria-label="更多操作" title="更多操作">
+          <Ellipsis size={16} />
+        </summary>
+        <div className="more-popover">
+          <button
+            type="button"
+            disabled={isEditing}
+            data-edit={kind}
+            data-id={id}
+            onClick={(e) => {
+              e.currentTarget.closest("details").open = false;
+              actions.startEdit(kind, id);
+            }}
+          >
+            修改
+          </button>
+          <button
+            type="button"
+            className="danger"
+            onClick={(e) => {
+              e.currentTarget.closest("details").open = false;
+              actions.removeRecord(kind, id);
+            }}
+            data-delete={kind}
+            data-id={id}
+          >
+            删除
+          </button>
+        </div>
+      </details>
     </div>
   );
 }
+
 export function Legacy({ model, actions }) {
   if (!model.legacyCount) return null;
   return (
@@ -107,40 +152,61 @@ const Row = memo(function Row({ r, kind, editing, fresh, actions, animate }) {
   return (
     <motion.article
       ref={ref}
-      initial={animate ? { y: 8 } : false}
+      initial={animate ? { y: 6 } : false}
       animate={{ y: 0 }}
       layout={animate && "position"}
       transition={spring}
-      className={clsx("record", { "is-fresh": fresh, "is-editing": editing?.id === r.id })}
+      className={clsx(
+        "record",
+        kind === "purchase" && "is-purchase",
+        loss && "is-loss",
+        { "is-fresh": fresh, "is-editing": editing?.id === r.id },
+      )}
       data-id={r.id}
       {...(loss && { "data-testid": "loss-row", "data-spec": r.spec, "data-quantity": r.quantity })}
     >
-      <div>
-        <h3>{loss ? r.spec : r.supplier || r.customer}</h3>
-        <small>{formatDate(r.date)}</small>
-      </div>
-      <div>
-        {loss ? r.note : r.spec}
-        <p className="hint">
-          {formatQty(r.quantity)} {r.unit}
-          {!loss && " × " + formatMoney(r.unitPrice)}
-        </p>
-        {!loss && r.note && <p className="record-note">{r.note}</p>}
-      </div>
-      <div className="record-amount">
-        {loss ? (
-          <strong data-testid="loss-cost" data-value={r.cost}>
-            {formatMoney(r.cost)}
-          </strong>
-        ) : (
-          <strong>{formatMoney(lineTotal(r.quantity, r.unitPrice))}</strong>
-        )}
-        {!loss && (
-          <p className={owed > 0 ? "warn" : "ok"}>
-            {owed > 0 ? (sale ? "还欠 " : "欠付 ") + formatMoney(owed) : sale ? "已收齐" : "已付清"}
-          </p>
-        )}
-      </div>
+      {loss ? (
+        <>
+          <div>
+            <h3>{r.spec}</h3>
+            <small className="record-meta">{formatDate(r.date)}</small>
+          </div>
+          <div>
+            <p className="hint">
+              {formatQty(r.quantity)} {r.unit}
+            </p>
+            {r.note && <p className="record-note">{r.note}</p>}
+          </div>
+          <div className="record-amount">
+            <strong data-testid="loss-cost" data-value={r.cost}>
+              {formatMoney(r.cost)}
+            </strong>
+          </div>
+        </>
+      ) : (
+        <>
+          <div>
+            <h3>{r.supplier || r.customer}</h3>
+            <small className="record-meta">
+              {formatDate(r.date)} · {r.spec}
+            </small>
+            <p className="hint">
+              {formatQty(r.quantity)} {r.unit} × {formatMoney(r.unitPrice)}
+            </p>
+            {r.note && <p className="record-note">{r.note}</p>}
+          </div>
+          <div className="record-amount">
+            <span className="record-money">{formatMoney(lineTotal(r.quantity, r.unitPrice))}</span>
+          </div>
+          <div className="record-balance">
+            {owed > 0 ? (
+              <strong className="owed-pill">{(sale ? "还欠 " : "欠付 ") + formatMoney(owed)}</strong>
+            ) : (
+              <span className="settled-pill ok">{sale ? "已收齐" : "已付清"}</span>
+            )}
+          </div>
+        </>
+      )}
       <Controls kind={kind} id={r.id} editing={editing} actions={actions} owed={owed} />
     </motion.article>
   );
@@ -163,9 +229,15 @@ const VisibleRows = memo(function VisibleRows({ rows, limit, kind, editing, flas
       ))}
       {visible.length < rows.length && (
         <div className="list-paging">
-          <span className="hint" role="status">已显示 {visible.length} / {rows.length} 笔</span>
-          <button type="button" onClick={() => actions.showMore(false)}>显示更多</button>
-          <button type="button" onClick={() => actions.showMore(true)}>展开全部</button>
+          <span className="hint" role="status">
+            已显示 {visible.length} / {rows.length} 笔
+          </span>
+          <button type="button" onClick={() => actions.showMore(false)}>
+            显示更多
+          </button>
+          <button type="button" onClick={() => actions.showMore(true)}>
+            展开全部
+          </button>
         </div>
       )}
     </>
@@ -178,6 +250,11 @@ export function Records({ model: m, actions, kind, noun }) {
   const { customer, query, from, to, owedOnly } = m.filter,
     filtered = customer || query?.trim() || from || to || owedOnly;
   const loss = kind === "loss";
+  const sale = kind === "sale";
+  const owedTotal = (sale ? m.saleOwed : m.purchaseOwed) ?? 0;
+  const paidTotal = (sale ? m.saleReceived : m.purchasePaid) ?? total;
+  const countLabel = `${filtered ? "找到" : "共"} ${rows.length} 笔`;
+
   return (
     <Card className="list-card">
       <h2>
@@ -186,30 +263,83 @@ export function Records({ model: m, actions, kind, noun }) {
       </h2>
       <Filter key={m.ledgerRevision} kind={kind} range={m.filter} actions={actions} />
       <div data-filter-results={kind}>
-        <div className="summary" data-testid={loss ? "loss-count" : kind + "-total"} data-value={total}>
-          <span>
-            {filtered ? "找到" : "共"} {rows.length} 笔
-          </span>
-          {loss ? (
-            m.costMethod === "moving" ? "按移动加权平均进价" : "按全周期平均进价"
-          ) : (
-            <span>
-              合计{" "}
-              <strong>
-                <SlidingNumber>{formatMoney(total)}</SlidingNumber>
-              </strong>
-            </span>
-          )}
-        </div>
+        {loss ? (
+          <div className="summary" data-testid="loss-count" data-value={total}>
+            <span>{countLabel}</span>
+            <span>{m.costMethod === "moving" ? "按移动加权平均进价" : "按全周期平均进价"}</span>
+          </div>
+        ) : (
+          <div
+            className="summary summary-metrics"
+            data-testid={kind + "-total"}
+            data-value={total}
+          >
+            {sale && owedOnly ? (
+              <>
+                <div className="metric-key is-owed">
+                  <span>还欠合计 · {countLabel}</span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(owedTotal)}</SlidingNumber>
+                  </strong>
+                </div>
+                <div className="metric-sub">
+                  <span>货款总额</span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(total)}</SlidingNumber>
+                  </strong>
+                </div>
+                <div className="metric-sub">
+                  <span>已收</span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(paidTotal)}</SlidingNumber>
+                  </strong>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="metric-key">
+                  <span>
+                    {sale ? "货款合计" : "进货合计"} · {countLabel}
+                  </span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(total)}</SlidingNumber>
+                  </strong>
+                </div>
+                <div className="metric-sub">
+                  <span>{sale ? "已收" : "已付"}</span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(paidTotal)}</SlidingNumber>
+                  </strong>
+                </div>
+                <div className={clsx("metric-sub", owedTotal > 0 ? "is-owed" : "is-settled")}>
+                  <span>{sale ? "未收欠款" : "应付欠款"}</span>
+                  <strong>
+                    <SlidingNumber>{formatMoney(owedTotal)}</SlidingNumber>
+                  </strong>
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {rows.length ? (
-          <VisibleRows
-            rows={rows}
-            limit={m.visibleLimit}
-            kind={kind}
-            editing={m.editing}
-            flashId={m.flashId}
-            actions={actions}
-          />
+          <>
+            {!loss && (
+              <div className={clsx("record-head", kind === "purchase" && "is-purchase")} aria-hidden="true">
+                <span>{sale ? "客户与规格" : "供货人与规格"}</span>
+                <span>{sale ? "货款" : "金额"}</span>
+                <span>{sale ? "未收 / 状态" : "欠付 / 状态"}</span>
+                <span>操作</span>
+              </div>
+            )}
+            <VisibleRows
+              rows={rows}
+              limit={m.visibleLimit}
+              kind={kind}
+              editing={m.editing}
+              flashId={m.flashId}
+              actions={actions}
+            />
+          </>
         ) : (
           <div className="empty">
             <img src="./lake.svg" alt="" width="268" height="128" />
@@ -217,7 +347,7 @@ export function Records({ model: m, actions, kind, noun }) {
             {!filtered && (
               <p>
                 {loss
-                  ? "蟹死了或丢了，在表单里填日期、规格和数量，再点按钮记下来。"
+                  ? "蟹死了或丢了，点上方「记损耗」填好日期、规格和数量记下来。"
                   : "在表单里填好日期、" +
                     (kind === "purchase" ? "供货人" : "客户") +
                     "、规格、数量和单价，再点按钮记下来。"}

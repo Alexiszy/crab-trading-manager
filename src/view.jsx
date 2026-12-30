@@ -373,10 +373,10 @@ export function App({ model: m, actions }) {
       {m.canUndo && (
         <div
           role="status"
-          className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-stone-800 px-4 py-2 whitespace-nowrap text-white shadow-lg"
+          className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-slate-800 px-4 py-2 whitespace-nowrap text-white shadow-lg"
         >
           已更新账本
-          <Button id="undo-change" className="text-stone-900" onClick={actions.undoChange}>
+          <Button id="undo-change" className="text-slate-900" onClick={actions.undoChange}>
             撤销
           </Button>
         </div>

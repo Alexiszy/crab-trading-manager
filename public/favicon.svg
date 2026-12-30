@@ -1,11 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#8d2b24"/>
-  <g fill="none" stroke="#fff7ea" stroke-width="3" stroke-linecap="round">
-    <path d="M18 30c-6 1-8 8-5 12M16 36c-7 3-8 10-4 13M46 30c6 1 8 8 5 12M48 36c7 3 8 10 4 13"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#13887e"/>
+      <stop offset="100%" stop-color="#0b5c55"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#dc4c13"/>
+    </linearGradient>
+    <linearGradient id="claw" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+  <g fill="none" stroke="#fdba74" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20.5 34L13.5 32.2 8 36.8"/>
+    <path d="M21 38.2L14 38.5 9.2 44.5"/>
+    <path d="M23.5 42L18 44.8 14.5 50.8"/>
+    <path d="M43.5 34L50.5 32.2 56 36.8"/>
+    <path d="M43 38.2L50 38.5 54.8 44.5"/>
+    <path d="M40.5 42L46 44.8 49.5 50.8"/>
   </g>
-  <ellipse cx="32" cy="36" rx="13" ry="10" fill="#fff7ea"/>
-  <circle cx="27" cy="35" r="1.6" fill="#8d2b24"/>
-  <circle cx="37" cy="35" r="1.6" fill="#8d2b24"/>
-  <path d="M14 28c2-6 8-8 10-4" fill="none" stroke="#fff7ea" stroke-width="3" stroke-linecap="round"/>
-  <path d="M50 28c-2-6-8-8-10-4" fill="none" stroke="#fff7ea" stroke-width="3" stroke-linecap="round"/>
+  <path fill="url(#claw)" d="M21.5 29C14.2 26.2 11.2 18.8 15.2 12.6 17.8 9 22.8 9.2 25.5 12.2L20.8 16.4 26 18c0 4.8-2 8.5-4.5 11Z"/>
+  <path fill="url(#claw)" d="M42.5 29c7.3-2.8 10.3-10.2 6.3-16.4-2.6-3.6-7.6-3.4-10.3-.4l4.7 4.2L38 18c0 4.8 2 8.5 4.5 11Z"/>
+  <circle cx="28.2" cy="23.6" r="1.7" fill="#fde68a"/>
+  <circle cx="35.8" cy="23.6" r="1.7" fill="#fde68a"/>
+  <path fill="url(#shell)" d="M16.8 34l4-5.8c3-2.8 6.8-4 11.2-4s8.2 1.2 11.2 4l4 5.8-4 5.8c-2.8 4-6.7 5.4-11.2 5.4s-8.4-1.4-11.2-5.4Z"/>
+  <path d="M23.5 29.2Q32 26.8 40.5 29.2" fill="none" stroke="#ffedd5" stroke-opacity="0.7" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M27.5 33.5l2 4M36.5 33.5l-2 4M29.2 35.6h5.6" fill="none" stroke="#7c2d12" stroke-opacity="0.34" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

@@ -1,0 +1,58 @@
+@layer components {
+  .chips.spec-chips {
+    position: relative;
+    gap: 8px;
+  }
+  .spec-chips:has([data-moving]) {
+    overflow: clip;
+    overflow-clip-margin: 12px;
+  }
+  .chips.spec-chips > span {
+    position: relative;
+    max-width: 100%;
+    padding-left: 0;
+    user-select: none;
+  }
+  .chips.spec-chips > span:only-child {
+    padding-left: 10px;
+  }
+  .chips.spec-chips button {
+    min-height: 32px;
+    flex: none;
+  }
+  .chips.spec-chips .spec-handle {
+    touch-action: none;
+    cursor: grab;
+  }
+  .chips.spec-chips .spec-handle:active {
+    cursor: grabbing;
+  }
+  .chips.spec-chips button:hover {
+    color: var(--red);
+  }
+  .chips.spec-chips [data-remove-spec]:hover {
+    color: var(--danger);
+  }
+  .chips.spec-chips > :has([aria-pressed="true"]),
+  .chips.spec-chips > [data-moving] {
+    color: var(--red-dark);
+    background: #f0fdfa;
+    border-color: var(--red);
+  }
+  .chips.spec-chips > [data-moving] {
+    position: absolute;
+    z-index: 1;
+    box-shadow: 0 6px 14px rgb(15 118 110 / 18%);
+    opacity: 0.84;
+  }
+  .chips.spec-chips > .spec-slot {
+    border: 1px dashed var(--red);
+    background: #f0fdfa;
+  }
+  @media (pointer: coarse) {
+    .chips.spec-chips button {
+      min-width: 36px;
+      min-height: 38px;
+    }
+  }
+}

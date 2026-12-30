@@ -269,6 +269,7 @@ test("desktop migration imports a v1 book once, saves to file only and exposes P
   reopened.actions.openStatement("张记酒店");
   await reopened.actions.shareStatement(true);
   assert.equal(desktop.exportStatementPdf.mock.calls[0].arguments[0], "张记酒店");
+  assert.equal(reopened.getSnapshot().statementStatus.phase, "success");
   assert.match(reopened.getSnapshot().statementStatus.message, /已保存/);
   desktop.loadLedger = () => { throw new Error("blocked"); };
   const blocked = createLedgerStore({ storage, desktop });
@@ -287,16 +288,47 @@ test("statement clipboard output includes the selected customer, date range, det
   app.actions.setTab("accounts");
   app.actions.setRange({ from: "2026-11-20", to: "2026-11-27" });
   app.actions.openStatement("城南饭店");
-  await app.actions.shareStatement();
+  const copying = app.actions.shareStatement();
+  assert.deepEqual(app.getSnapshot().statementStatus, { action: "copy", phase: "pending" });
+  await copying;
   const text = writeText.mock.calls[0].arguments[0];
   assert.match(text, /城南饭店.*2026年11月20日 至 2026年11月27日.*2026年11月24日.*公蟹5两.*10 斤.*合计 1 笔/s);
   assert.ok(text.includes("金额 " + formatMoney(2400)));
   assert.ok(text.includes("已收 " + formatMoney(1000)));
   assert.ok(text.includes("还欠 " + formatMoney(1400)));
+  assert.equal(app.getSnapshot().statementStatus.phase, "success");
   assert.match(app.getSnapshot().statementStatus.message, /已复制/);
   app.actions.setRange({ from: "2026-11-28", to: "2026-11-01" });
   await app.actions.shareStatement();
   assert.equal(writeText.mock.callCount(), 1);
+});
+
+test("PDF cancellation, failure and stale completion never show a successful export", async () => {
+  const requests = [];
+  const storage = memory();
+  const desktop = {
+    loadLedger: () => storage.getItem(STORAGE_KEY),
+    exportStatementPdf: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  };
+  const { actions, getSnapshot } = createLedgerStore({ storage, desktop });
+  actions.setTab("accounts");
+  actions.openStatement("城南饭店");
+  const first = actions.shareStatement(true);
+  assert.deepEqual(getSnapshot().statementStatus, { action: "pdf", phase: "pending" });
+  requests[0].resolve(false);
+  await first;
+  assert.equal(getSnapshot().statementStatus.phase, "cancelled");
+
+  const stale = actions.shareStatement(true);
+  actions.setAccountsView("profit");
+  actions.setAccountsView("statement");
+  const latest = actions.shareStatement(true);
+  requests[2].reject(new Error("blocked"));
+  await latest;
+  assert.equal(getSnapshot().statementStatus.phase, "error");
+  requests[1].resolve(true);
+  await stale;
+  assert.equal(getSnapshot().statementStatus.phase, "error");
 });
 
 test("spec removal survives reload, statement dropdown syncs immediately, and customer jump prefilters sales", async () => {
@@ -365,6 +397,40 @@ function captureDownloads(t) {
   return downloads;
 }
 
+test("import feedback waits for confirmation and reports storage failures", async t => {
+  captureDownloads(t);
+  const storage = memory();
+  const { actions, getSnapshot } = createLedgerStore({ storage });
+  const file = new Blob([JSON.stringify(sampleData())]);
+  const reading = actions.importBackup(file);
+  actions.exportCsv("sale");
+  assert.deepEqual(getSnapshot().backupStatus, { action: "import", phase: "pending" });
+  await reading;
+  assert.ok(getSnapshot().confirm);
+  assert.equal(getSnapshot().backupStatus.phase, "pending");
+  actions.cancelConfirm();
+  assert.equal(getSnapshot().backupStatus, null);
+  await actions.importBackup(new Blob(["invalid"]));
+  assert.equal(getSnapshot().backupStatus.phase, "error");
+  await actions.importBackup(file);
+  actions.acceptConfirm();
+  assert.deepEqual(getSnapshot().backupStatus, { action: "import", phase: "success" });
+  storage.setItem = () => { throw new Error("quota"); };
+  await actions.importBackup(file);
+  actions.acceptConfirm();
+  assert.equal(getSnapshot().backupStatus.phase, "error");
+  assert.equal(getSnapshot().unsaved, true);
+});
+
+test("a blocked download reports failure and never advances the backup timestamp", t => {
+  captureDownloads(t);
+  const { actions, getSnapshot } = createLedgerStore({ storage: memory() });
+  document.createElement = () => ({ click() { throw new Error("blocked"); }, remove() {} });
+  actions.exportBackup();
+  assert.deepEqual(getSnapshot().backupStatus, { action: "export", phase: "error" });
+  assert.equal(getSnapshot().lastBackup, null);
+});
+
 test("two simultaneous settlements compare and write under the same exclusive lock", async t => {
   const storage = memory();
   const events = new EventTarget();
@@ -427,10 +493,12 @@ test("stale, unreadable and unsaved copies never advance another ledger's backup
   assert.equal(JSON.parse(await downloads[0].text()).sales[1].amountReceived, 0);
   assert.equal(storage.getItem(LAST_BACKUP_KEY), null);
   assert.match(stale.getSnapshot().dataMessage, /临时副本/);
+  assert.equal(stale.getSnapshot().backupStatus, null);
   stale.actions.settle("sale", "s3");
   stale.actions.exportBackup();
   assert.equal(storage.getItem(LAST_BACKUP_KEY), null);
   current.actions.exportBackup();
+  assert.deepEqual(current.getSnapshot().backupStatus, { action: "export", phase: "success" });
   assert.equal(createLedgerStore({ storage }).getSnapshot().backupReminder, "");
   current.actions.settle("sale", "s3");
   assert.match(createLedgerStore({ storage }).getSnapshot().backupReminder, /新改动/);
@@ -555,6 +623,7 @@ test("renaming into a hidden contact warns about merging and undo discards stale
   actions.setTab("accounts");
   actions.openStatement("李老板");
   await actions.shareStatement();
+  assert.equal(getSnapshot().statementStatus.phase, "error");
   assert.ok(getSnapshot().statementStatus.text.includes(formatMoney(2360)));
   actions.undoChange();
   assert.equal(getSnapshot().statementStatus, null);

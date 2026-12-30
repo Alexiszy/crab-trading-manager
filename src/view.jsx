@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { m as motion } from "motion/react";
+import { AnimatePresence, m as motion, useIsPresent } from "motion/react";
 import {
   PackagePlus,
   ShoppingBag,
@@ -13,9 +13,12 @@ import {
   Trash2,
   BookOpenCheck,
   ShieldCheck,
+  Undo2,
+  Check,
 } from "lucide-react";
 import { formatDate, formatMoney } from "./format.js";
-import { AnimatedTabs, SpotlightCard as Card, RippleButton as Button, spring } from "./components/ui";
+import { ActionFeedback, AnimatedTabs, SpotlightCard as Card, RippleButton as Button, easeOut, spring } from "./components/ui";
+import { useStaticMotion } from "./components/ui/useStaticMotion.js";
 import { ContactList, Entry, Specs } from "./components/Entry.jsx";
 import { Records, Legacy } from "./components/Records.jsx";
 import { Inventory, Stats } from "./components/Inventory.jsx";
@@ -32,6 +35,7 @@ const labels = { purchase: "进货", sale: "卖货", loss: "损耗" };
 
 function ConfirmDialog({ id = "confirm", title, message, confirmLabel, onSubmit, onCancel, children }) {
   const ref = useRef(null);
+  const reduce = useStaticMotion();
   useLayoutEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
@@ -47,7 +51,7 @@ function ConfirmDialog({ id = "confirm", title, message, confirmLabel, onSubmit,
       aria-describedby={id + "-description"}
     >
       <motion.form
-        initial={{ scale: 0.97, y: 8 }}
+        initial={reduce ? false : { scale: 0.98, y: 8 }}
         animate={{ scale: 1, y: 0 }}
         transition={spring}
         onSubmit={(e) => {
@@ -171,6 +175,7 @@ function ContactDialog({ model, actions }) {
 
 function Data({ model: m, actions }) {
   const status = useRef(null);
+  const busy = m.backupStatus?.phase === "pending";
   useEffect(() => {
     status.current?.scrollIntoView({ block: "nearest" });
   }, [m.dataMessage]);
@@ -185,9 +190,10 @@ function Data({ model: m, actions }) {
           <BookOpenCheck />
           看看示例
         </Button>
-        <Button id="export-backup" onClick={actions.exportBackup}>
-          <Download />
-          导出备份
+        <Button id="export-backup" disabled={busy} onClick={actions.exportBackup}>
+          <ActionFeedback action="export" status={m.backupStatus} icon={Download} success="已开始下载" error="查看提示">
+            导出备份
+          </ActionFeedback>
         </Button>
         {m.hasCorruptData && (
           <Button id="export-corrupt" onClick={actions.exportCorruptRaw}>
@@ -196,12 +202,14 @@ function Data({ model: m, actions }) {
           </Button>
         )}
         <label className="file-btn">
-          <Upload />
-          导入备份
+          <ActionFeedback action="import" status={m.backupStatus} icon={Upload} pending="导入中…" success="已导入" error="查看提示">
+            导入备份
+          </ActionFeedback>
           <input
             className="sr-only"
             id="import-file"
             type="file"
+            disabled={busy}
             accept="application/json,.json"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -244,12 +252,37 @@ function Data({ model: m, actions }) {
   );
 }
 
+function LossEntry({ onCollapse, ...props }) {
+  const present = useIsPresent();
+  const reduce = useStaticMotion();
+  const panel = useRef(null);
+  useEffect(() => {
+    if (present && !props.model.editing && panel.current.getBoundingClientRect().top > window.innerHeight - 160) {
+      panel.current.scrollIntoView({ block: "start", behavior: reduce ? "instant" : "smooth" });
+    }
+  }, [present, reduce, props.model.editing]);
+
+  return (
+    <motion.div
+      className="loss-entry"
+      ref={panel}
+      inert={!present}
+      initial={reduce ? false : { height: 0, opacity: 0 }}
+      animate={{ height: "auto", opacity: 1 }}
+      exit={{ height: 0, opacity: 0 }}
+      transition={reduce ? { duration: 0 } : { duration: present ? 0.3 : 0.2, ease: easeOut }}
+    >
+      <Entry {...props} onCollapse={onCollapse} />
+    </motion.div>
+  );
+}
+
 export function App({ model: m, actions }) {
   const kind = m.tab === "inventory" ? "loss" : m.tab;
   const props = { model: m, actions, kind, noun: labels[kind] };
   const [lossOpen, setLossOpen] = useState(false);
   const editingLoss = m.editing?.type === "loss";
-  const showLossEntry = lossOpen || editingLoss || Boolean(m.error);
+  const showLossEntry = lossOpen || editingLoss;
 
   useEffect(() => {
     if (!m.editing) window.scrollTo(0, 0);
@@ -258,6 +291,17 @@ export function App({ model: m, actions }) {
   return (
     <div className="page" aria-busy={m.saving} inert={m.saving}>
       <header className="topbar">
+        <svg className="lake-horizon" viewBox="0 0 600 90" aria-hidden="true">
+          <circle cx="352" cy="41" r="19" fill="#f9c579" />
+          <path fill="#c4e7df" d="M0 72 Q52 70 99 48 T165 43 Q185 54 213 50 T299 58 Q371 64 429 34 T515 44 T600 66 V90 H0Z" />
+          <path fill="#9ed4cd" d="M0 69 Q73 70 96 64 Q148 52 195 62 Q243 69 284 54 T364 58 T464 62 T600 64 V90 H0Z" />
+          <path fill="#e0f4f0" d="M0 68 H600 V90 H0Z" />
+          <g className="lake-ripples" fill="none" strokeLinecap="round" stroke="#81beb7">
+            <path d="M70 73h60m12 0h10m36 6h78m39-6h48m21 8h36m22-6h52m11 0h28m-424 9h62m110 0h18"/>
+            <path stroke="#fff" strokeWidth="2" d="M155 75h45m97 3h67m-31 6h43m88-4h70"/>
+          </g>
+          <path fill="none" stroke="#619d97" strokeWidth="1.7" strokeLinecap="round" d="M242 28q7-1 11 5 4-8 12-8m9-7q5-1 8 3 3-5 8-5"/>
+        </svg>
         <div className="brand">
           <img width="42" height="42" src="./favicon.svg" alt="" />
           <div>
@@ -345,17 +389,22 @@ export function App({ model: m, actions }) {
                 }}
               />
             )}
-            {showLossEntry ? (
-              <div className="workspace">
-                <Entry
-                  {...props}
-                  onCollapse={editingLoss ? undefined : () => setLossOpen(false)}
-                />
-                <Records {...props} />
+            <div>
+              <div id="loss-entry">
+                <AnimatePresence initial={false}>
+                  {showLossEntry && (
+                    <LossEntry
+                      {...props}
+                      onCollapse={editingLoss ? undefined : () => {
+                        setLossOpen(false);
+                        document.getElementById("toggle-loss-entry")?.focus();
+                      }}
+                    />
+                  )}
+                </AnimatePresence>
               </div>
-            ) : (
               <Records {...props} />
-            )}
+            </div>
           </>
         ) : (
           <>
@@ -371,12 +420,11 @@ export function App({ model: m, actions }) {
       <Legacy {...props} />
       <Data {...props} />
       {m.canUndo && (
-        <div
-          role="status"
-          className="fixed bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-4 rounded-xl bg-slate-800 px-4 py-2 whitespace-nowrap text-white shadow-lg"
-        >
+        <div role="status" className="undo-notice">
+          <Check size={18} />
           已更新账本
-          <Button id="undo-change" className="text-slate-900" onClick={actions.undoChange}>
+          <Button id="undo-change" onClick={actions.undoChange}>
+            <Undo2 />
             撤销
           </Button>
         </div>

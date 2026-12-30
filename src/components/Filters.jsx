@@ -101,6 +101,7 @@ export function Filter({ kind, range, actions }) {
           <label className="owed-only">
             <input
               type="checkbox"
+              role="switch"
               name="owedOnly"
               checked={!!range.owedOnly}
               onChange={(e) => change({ owedOnly: e.target.checked })}

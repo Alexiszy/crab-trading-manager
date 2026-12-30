@@ -1,0 +1,56 @@
+.sliding-number {
+  display: inline-block;
+  position: relative;
+  max-width: 100%;
+  vertical-align: bottom;
+  font-kerning: none;
+}
+.digit-roll {
+  display: none;
+}
+
+@media screen and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .digit-roll {
+    display: flex;
+    align-items: start;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    user-select: none;
+    --step: 100%;
+  }
+  .digit-roll[data-down="true"] {
+    --step: -100%;
+  }
+  .digit-roll + span {
+    opacity: 0;
+  }
+  .digit-roll > span {
+    position: relative;
+    flex: none;
+    overflow: hidden;
+  }
+  .digit-roll > span::after {
+    content: attr(data-to);
+    display: block;
+  }
+  .digit-roll > [data-from]::before {
+    content: attr(data-from);
+    position: absolute;
+    left: 0;
+    top: calc(-1 * var(--step));
+    height: 100%;
+  }
+  .digit-roll > [data-from]::before,
+  .digit-roll > [data-from]::after {
+    animation: roll-place 240ms cubic-bezier(0.22, 1, 0.36, 1) var(--roll-delay) both;
+  }
+  @keyframes roll-place {
+    from {
+      transform: translateY(var(--step));
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+}

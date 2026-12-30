@@ -1,10 +1,9 @@
 import { memo } from "react";
-import { m as motion, useReducedMotion } from "motion/react";
-import { ChartColumn, Boxes, Plus } from "lucide-react";
+import { ChartColumn, Boxes, Plus, ChevronUp } from "lucide-react";
 import clsx from "clsx";
 import { LOW_STOCK_AT, roundMoney, roundQty, sumMoney } from "../ledger.js";
 import { formatQty, formatMonth, formatMoney } from "../format.js";
-import { SpotlightCard as Card, RippleButton as Button, SlidingNumber, spring } from "./ui";
+import { SpotlightCard as Card, RippleButton as Button, SlidingNumber } from "./ui";
 
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 
@@ -28,7 +27,7 @@ function StockNumbers({ row }) {
       ))}
       <div>
         <dt>估算货值</dt>
-        <dd>{formatMoney(row.value)}</dd>
+        <dd><SlidingNumber>{formatMoney(row.value)}</SlidingNumber></dd>
       </div>
       <div>
         <dt>损耗率</dt>
@@ -56,11 +55,12 @@ export const Inventory = memo(function Inventory({ inventory, costMethod, lossOp
           <Button
             id="toggle-loss-entry"
             className={lossOpen ? "" : "primary"}
+            aria-controls="loss-entry"
             aria-expanded={!!lossOpen}
             onClick={onToggleLoss}
           >
             {lossOpen ? (
-              "收起记损耗"
+              <><ChevronUp size={16} />收起记损耗</>
             ) : (
               <>
                 <Plus size={16} />
@@ -165,7 +165,6 @@ function buildOverview(months) {
 }
 
 function Chart({ months, summary, metric, actions }) {
-  const reduce = useReducedMotion();
   const high = months.reduce((v, r) => Math.max(v, r[metric]), 0),
     low = months.reduce((v, r) => Math.min(v, r[metric]), 0);
   const scale = 124 / (high - low || 1),
@@ -225,16 +224,13 @@ function Chart({ months, summary, metric, actions }) {
                     >
                       {label}
                     </span>
-                    <motion.div
+                    <div
                       className={value < 0 ? "loss-bar" : value === 0 ? "zero-bar" : "profit-bar"}
                       style={{
                         top: value < 0 ? zero : zero - height,
                         height,
                         transformOrigin: value < 0 ? "top" : "bottom",
                       }}
-                      initial={reduce ? false : { scaleY: 0 }}
-                      animate={{ scaleY: 1 }}
-                      transition={spring}
                     />
                     <span className="column-month">{month}</span>
                   </div>
@@ -248,18 +244,18 @@ function Chart({ months, summary, metric, actions }) {
             <div className="overview-hero mt-2">
               <span>累计利润</span>
               <strong className={totals.profit < 0 ? "warn" : totals.profit > 0 ? "ok" : ""}>
-                {formatMoney(totals.profit)}
+                <SlidingNumber>{formatMoney(totals.profit)}</SlidingNumber>
               </strong>
             </div>
           </div>
           <div className="overview-grid">
             <div>
               <span>销售额</span>
-              <strong>{formatMoney(totals.revenue)}</strong>
+              <strong><SlidingNumber>{formatMoney(totals.revenue)}</SlidingNumber></strong>
             </div>
             <div>
               <span>总成本</span>
-              <strong>{formatMoney(totals.cost)}</strong>
+              <strong><SlidingNumber>{formatMoney(totals.cost)}</SlidingNumber></strong>
             </div>
             <div>
               <span>卖出斤数</span>

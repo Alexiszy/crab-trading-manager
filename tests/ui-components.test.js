@@ -39,6 +39,44 @@ function openLedger(data) {
   });
 }
 
+test("spec handles and selected shortcuts follow the same order without fragmenting the displayed total", () => {
+  const { actions, getSnapshot } = openLedger(sampleData());
+  const [a, b] = getSnapshot().specs;
+  actions.changeField("quantity", "380");
+  actions.changeField("unitPrice", "42.35");
+  actions.changeField("spec", a);
+  actions.moveSpec(a, b);
+  const html = render(App, { model: getSnapshot(), actions });
+  assert.ok(html.includes(`aria-label="移动${b}，第 1 位"`));
+  assert.ok(html.includes(`aria-label="移动${a}，第 2 位"`));
+  assert.ok(html.includes(`aria-pressed="true" data-fill-spec="${a}"`));
+  assert.deepEqual([...html.matchAll(/data-fill-spec="([^"]+)"/g)].map(match => match[1]), getSnapshot().specs);
+  assert.ok(html.includes(formatMoney(16093)));
+  assert.doesNotMatch(html, /digit-roll|data-moving/);
+});
+
+test("statement and backup buttons report pending work and clear their feedback on cancellation", async () => {
+  const { actions, getSnapshot } = openLedger(sampleData());
+  const app = () => render(App, { model: getSnapshot(), actions });
+  actions.setTab("accounts");
+  actions.openStatement("李老板");
+  const copying = actions.shareStatement();
+  const busy = app();
+  assert.match(busy, /id="copy-statement"[^>]*disabled=""/);
+  assert.match(busy, /data-phase="pending"[^]*?复制中/);
+  actions.selectCustomer("城南饭店");
+  await copying;
+  assert.doesNotMatch(app(), /data-phase=|已复制|手动复制/);
+
+  await actions.importBackup(new Blob([JSON.stringify(sampleData())]));
+  const confirming = app();
+  assert.match(confirming, /id="import-file"[^>]*disabled=""/);
+  assert.match(confirming, /id="export-backup"[^>]*disabled=""/);
+  assert.match(confirming, /导入中/);
+  actions.cancelConfirm();
+  assert.doesNotMatch(app(), /data-phase=|导入中|已导入/);
+});
+
 test("sale and purchase lists show notes and settlement controls only on outstanding records", () => {
   const data = sampleData();
   data.purchases[0] = { ...data.purchases[0], note: "冷链配送", amountPaid: 1000 };

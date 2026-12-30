@@ -104,6 +104,7 @@ export function createLedgerStore({
     filters: {},
     statementCustomer: "",
     statementDraft: "",
+    backupStatus: null,
     ledgerRevision: 0,
     message: "",
     messageTone: "info",
@@ -259,6 +260,7 @@ export function createLedgerStore({
       quarantinePending: view.quarantinePending,
       dataMessage: view.dataMessage,
       dataMessageTone: view.dataMessageTone,
+      backupStatus: view.backupStatus,
       editRecord: view.editing && editRecord(recordsFor(view.editing.type), view.editing.id),
       legacyFilter,
       ...legacy(state, legacyFilter),
@@ -446,6 +448,7 @@ export function createLedgerStore({
     view.statementStatus = null;
     view.tab = tab;
     view.dataMessage = "";
+    if (view.backupStatus?.phase !== "pending") view.backupStatus = null;
     view.error = "";
     view.form = null;
     view.flashId = null;
@@ -487,6 +490,7 @@ export function createLedgerStore({
   }
 
   function cancelConfirm() {
+    view.confirm?.onCancel?.();
     view.confirm = null;
     refresh();
   }
@@ -689,6 +693,7 @@ export function createLedgerStore({
     }
     view.specDraft = specDraft;
     view.dataMessage = "";
+    view.backupStatus = null;
     setMessage("已同步其他窗口的最新账本。");
   }
 
@@ -919,7 +924,12 @@ export function createLedgerStore({
       ...state,
       exportedAt: now.toISOString(),
     };
-    download(`${JSON.stringify(payload, null, 2)}\n`, "application/json", `螃蟹账本-${todayISO()}.json`);
+    try {
+      download(`${JSON.stringify(payload, null, 2)}\n`, "application/json", `螃蟹账本-${todayISO()}.json`);
+    } catch {
+      setDataMessage("无法开始下载备份，请重试。", "bad", { backupAction: "export" });
+      return;
+    }
     let current = false;
     try {
       current = !view.readError && !view.missing && !view.unsaved && !view.conflict && !view.quarantinePending &&
@@ -934,7 +944,8 @@ export function createLedgerStore({
     }
     const saved = saveLastBackup(payload.exportedAt, storage, backupKey, view.lastModified);
     if (saved) backup = { date: payload.exportedAt, modified: view.lastModified };
-    setDataMessage(saved ? "已开始下载备份。" : "已开始下载备份，但备份日期没能存下。", saved ? "good" : "bad");
+    setDataMessage(saved ? "已开始下载备份。" : "已开始下载备份，但备份日期没能存下。", saved ? "good" : "bad",
+      { backupAction: "export" });
   }
 
   function download(content, type, filename) {
@@ -944,26 +955,37 @@ export function createLedgerStore({
     link.href = url;
     link.download = filename;
     document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
   }
 
   async function importBackup(file) {
+    if (view.backupStatus?.phase === "pending") return;
+    const pending = { action: "import", phase: "pending" };
+    view.backupStatus = pending;
+    view.dataMessage = "";
+    refresh();
+    const fail = (message) => setDataMessage(message, "bad", { backupAction: "import" });
     let text = "";
     try {
       text = await file.text();
     } catch {
-      setDataMessage("这个文件读不了。", "bad");
+      if (view.backupStatus === pending) fail("这个文件读不了。");
       return;
     }
+    // A newer data operation may have superseded this file while it was being read.
+    if (view.backupStatus !== pending) return;
     const result = readLedger(text);
     if (!result.ok) {
-      setDataMessage(result.error, "bad");
+      fail(result.error);
       return;
     }
     if (dialogOpen() || view.saving) {
-      setDataMessage("还有操作等待确认或保存。请处理完毕后重新导入备份。", "bad");
+      fail("还有操作等待确认或保存。请处理完毕后重新导入备份。");
       return;
     }
     if (!hasUserData() && !view.missing) return writeAction(applyBackup)(result.data);
@@ -973,6 +995,7 @@ export function createLedgerStore({
         "导入会用文件里的账替换当前账本。确定导入吗？",
       confirmLabel: "确认导入",
       onConfirm: () => applyBackup(result.data),
+      onCancel: () => { view.backupStatus = null; },
     });
   }
 
@@ -980,7 +1003,8 @@ export function createLedgerStore({
     view.missing = false;
     const saved = replaceLedger(data);
     const count = `已导入 ${state.purchases.length} 笔进货、${state.sales.length} 笔卖货、${state.losses.length} 笔损耗。`;
-    setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad", { keepForm: false });
+    setDataMessage(saved ? count : `${count}不过浏览器没能存下来，先别刷新。`, saved ? "good" : "bad",
+      { keepForm: false, backupAction: "import" });
   }
 
   function newDesktopLedger() {
@@ -1026,6 +1050,20 @@ export function createLedgerStore({
       return;
     }
     setMessage(`已从常用规格去掉「${spec}」。已经记下的账还在。`, "info");
+  }
+
+  function moveSpec(spec, target) {
+    const from = state.specs.indexOf(spec);
+    const to = state.specs.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return;
+    const specs = [...state.specs];
+    specs.splice(from, 1);
+    specs.splice(to, 0, spec);
+    if (!commitState({ ...state, specs }, { keepOnFailure: false })) {
+      setMessage("未能保存，常用规格的顺序没有改动。", "bad");
+      return;
+    }
+    setMessage(`「${spec}」已移到第 ${to + 1} 位。`, "good");
   }
 
   function typeSpec(value) {
@@ -1131,23 +1169,28 @@ export function createLedgerStore({
   async function shareStatement(pdf = false) {
     const { statement: data, statementCustomer: name, range } = snapshot;
     if (!data || !name || snapshot.accounts.invalidRange) return;
+    if (pdf && !desktop?.exportStatementPdf) return;
+    const action = pdf ? "pdf" : "copy";
+    const pending = { action, phase: "pending" };
+    view.statementStatus = pending;
+    refresh();
     let status;
     if (pdf) {
-      if (!desktop?.exportStatementPdf) return;
       try {
         const saved = await desktop.exportStatementPdf(name);
-        status = { message: saved ? "对账单 PDF 已保存。" : "已取消导出。" };
+        status = saved ? { phase: "success", message: "对账单 PDF 已保存。" }
+          : { phase: "cancelled", message: "已取消导出。" };
       } catch {
-        status = { message: "PDF 导出失败，请重试或使用打印。", error: true };
+        status = { phase: "error", message: "PDF 导出失败，请重试或使用打印。", error: true };
       }
     } else {
       const text = statementText(name, range, data);
-      status = await copyText(text)
-        ? { message: "已复制微信对账单，可以粘贴给客户。" }
-        : { message: "无法自动复制，请选中下方文字手动复制。", text, error: true };
+      status = await copyText(text).catch(() => false)
+        ? { phase: "success", message: "已复制微信对账单，可以粘贴给客户。" }
+        : { phase: "error", message: "无法自动复制，请选中下方文字手动复制。", text, error: true };
     }
-    if (snapshot.statement === data) {
-      view.statementStatus = status;
+    if (view.statementStatus === pending && snapshot.statement === data) {
+      view.statementStatus = { action, ...status };
       refresh();
     }
   }
@@ -1286,7 +1329,11 @@ export function createLedgerStore({
     return hint;
   }
 
-  function setDataMessage(text, tone, { keepForm = true } = {}) {
+  function setDataMessage(text, tone, { keepForm = true, backupAction } = {}) {
+    // An unrelated message (for example, a CSV export) must not cancel a file read.
+    if (backupAction || view.backupStatus?.phase !== "pending") {
+      view.backupStatus = backupAction ? { action: backupAction, phase: tone === "good" ? "success" : "error" } : null;
+    }
     view.dataMessage = text;
     view.dataMessageTone = tone;
     view.flashId = null;
@@ -1369,7 +1416,8 @@ export function createLedgerStore({
     saveEntry: writeAction(saveEntry), settle: writeAction(settle), undoChange: writeAction(undoChange),
     submitClear: writeAction(submitClear), acceptConfirm: writeAction(acceptConfirm),
     submitContact: writeAction(submitContact), submitRepayment: writeAction(submitRepayment),
-    addSpec: writeAction(addSpec), removeSpec: writeAction(removeSpec), loadSample: writeAction(loadSample),
+    addSpec: writeAction(addSpec), removeSpec: writeAction(removeSpec), moveSpec: writeAction(moveSpec),
+    loadSample: writeAction(loadSample),
   };
   return { actions, mount, saveSale: writeAction(saveSale), getSnapshot, subscribe };
 }

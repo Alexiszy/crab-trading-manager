@@ -4,8 +4,9 @@ import { formatMoney, formatMonthDay } from "../format.js";
 import { isLegacyCount } from "../ledger.js";
 import { SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
 import { DateField } from "./Filters.jsx";
+import { SpecChips } from "./SpecChips.jsx";
 
-const Choices = memo(function Choices({ values, name, actions, empty }) {
+const Choices = memo(function Choices({ values, name, selected, actions, empty }) {
   return (
     <>
       <datalist id={name + "-list"}>
@@ -22,6 +23,7 @@ const Choices = memo(function Choices({ values, name, actions, empty }) {
             <button
               type="button"
               key={value}
+              aria-pressed={selected === value}
               {...{ ["data-fill-" + name]: value }}
               onClick={(e) => {
                 actions.changeField(name, value);
@@ -129,6 +131,7 @@ export function Entry({ model: m, actions, kind, noun, onCollapse }) {
           <Choices
             actions={actions}
             name={who}
+            selected={f[who]}
             values={purchase ? m.suppliers : m.customers}
             empty="名字直接打。记下来之后会进名单，下次可以点选。"
           />
@@ -140,6 +143,7 @@ export function Entry({ model: m, actions, kind, noun, onCollapse }) {
         <Choices
           actions={actions}
           name="spec"
+          selected={f.spec}
           values={m.specs}
           empty={
             purchase
@@ -203,7 +207,7 @@ export function Entry({ model: m, actions, kind, noun, onCollapse }) {
         {!loss && (
           <details
             className="note-fold"
-            open={noteOpen || Boolean(f.note)}
+            open={noteOpen}
             onToggle={(e) => {
               const open = e.currentTarget.open;
               setNoteOpen(open);
@@ -232,7 +236,7 @@ export function Entry({ model: m, actions, kind, noun, onCollapse }) {
           {preview.owed > 0 && (
             <p className="hint" role="status" id="balance-preview">
               {purchase ? "本笔将记为应付 " : "本笔将记为欠款 "}
-              {formatMoney(preview.owed)}
+              <SlidingNumber>{formatMoney(preview.owed)}</SlidingNumber>
             </p>
           )}
         </div>
@@ -268,7 +272,7 @@ export function Entry({ model: m, actions, kind, noun, onCollapse }) {
 }
 
 export const ContactList = memo(function ContactList({ names, actions, kind }) {
-  const [expanded, setExpanded] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const purchase = kind === "purchase";
   const field = purchase ? "supplier" : "customer";
   const label = purchase ? "供货人" : "客户";
@@ -285,10 +289,10 @@ export const ContactList = memo(function ContactList({ names, actions, kind }) {
         </Button>
       </div>
       {names.length > 0 && (
-        <details className="contact-manage mt-3" onToggle={(e) => setExpanded(e.currentTarget.open)}>
+        <details className="contact-manage mt-3" onToggle={(e) => e.currentTarget.open && setLoaded(true)}>
           <summary className="w-fit">管理名单</summary>
           <p className="hint mt-3">重命名会同步更新历史账目。改成已有的名字可合并，移除只影响名单。</p>
-          {expanded &&
+          {loaded &&
             names.map((name) => (
               <div className="line" key={name}>
                 <strong>{name}</strong>
@@ -315,24 +319,11 @@ export function Specs({ model: m, actions }) {
         <Tags />
         常用规格
       </h2>
-      <p className="hint">这里只是方便下次点选，例如公蟹4两、母蟹3两。去掉规格不会删除已经记下的账。</p>
-      <div className="chips">
-        {m.specs.length
-          ? m.specs.map((spec) => (
-              <span key={spec}>
-                {spec}
-                <button
-                  type="button"
-                  data-remove-spec={spec}
-                  aria-label={"去掉规格" + spec}
-                  onClick={() => actions.removeSpec(spec)}
-                >
-                  ×
-                </button>
-              </span>
-            ))
-          : "还没有常用规格。"}
-      </div>
+      <p className="hint">
+        {m.specs.length > 1 ? "拖动左侧手柄调整点选顺序，也可选中手柄后按方向键。" : "添加后可在记账时直接点选。"}
+        移除规格不会影响历史账目。
+      </p>
+      <SpecChips specs={m.specs} actions={actions} />
       <form
         id="spec-form"
         className="flex gap-2 items-end"

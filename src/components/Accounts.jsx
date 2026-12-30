@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { Copy, FileDown, Printer } from "lucide-react";
 import clsx from "clsx";
 import { formatDate, formatMoney, formatQty } from "../format.js";
-import { AnimatedTabs, SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
+import { ActionFeedback, AnimatedTabs, SpotlightCard as Card, SlidingNumber, RippleButton as Button } from "./ui";
 import { Dates } from "./Filters.jsx";
 import { CostMethod } from "./Inventory.jsx";
 
@@ -73,6 +73,8 @@ function Range({ model: m, actions }) {
 function Statement({ model: m }) {
   if (!m.statementCustomer || m.accounts.invalidRange) return null;
   const { rows, totals } = m.statement;
+  const status = m.statementStatus;
+  const busy = status?.phase === "pending";
   const labels = ["斤数", "金额", "已收", "还欠"];
   const figures = (row) => [
     formatQty(row.quantity),
@@ -86,14 +88,16 @@ function Statement({ model: m }) {
       <div className="line p-0 border-none mb-2">
         <h2>对账单 · {m.statementCustomer}</h2>
         <div className="screen-only flex flex-wrap gap-2">
-          <Button type="submit" form="range-form" id="copy-statement">
-            <Copy size={16} />
-            复制微信对账单
+          <Button type="submit" form="range-form" id="copy-statement" disabled={busy}>
+            <ActionFeedback action="copy" status={status} icon={Copy} pending="复制中…" success="已复制" error="请手动复制">
+              复制微信对账单
+            </ActionFeedback>
           </Button>
           {m.canExportPdf && (
-            <Button type="submit" form="range-form" id="pdf-statement">
-              <FileDown size={16} />
-              导出 PDF
+            <Button type="submit" form="range-form" id="pdf-statement" disabled={busy}>
+              <ActionFeedback action="pdf" status={status} icon={FileDown} pending="导出中…" success="已保存" error="导出失败">
+                导出 PDF
+              </ActionFeedback>
             </Button>
           )}
           <Button type="submit" form="range-form" id="print-statement">
@@ -102,16 +106,16 @@ function Statement({ model: m }) {
           </Button>
         </div>
       </div>
-      {m.statementStatus && (
+      {status?.message && (
         <div className="screen-only mb-2" role="status">
-          <p className={m.statementStatus.error ? "warn" : "ok"}>{m.statementStatus.message}</p>
-          {m.statementStatus.text && (
+          <p className={clsx(status.error && "warn", status.phase === "success" && "ok")}>{status.message}</p>
+          {status.text && (
             <textarea
               aria-label="微信对账单"
               className="w-full"
               rows={6}
               readOnly
-              value={m.statementStatus.text}
+              value={status.text}
               onFocus={(e) => e.target.select()}
             />
           )}

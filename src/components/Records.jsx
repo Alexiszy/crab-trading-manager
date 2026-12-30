@@ -1,11 +1,12 @@
 import { memo, useEffect, useRef } from "react";
-import { m as motion } from "motion/react";
+import { LayoutGroup, m as motion } from "motion/react";
 import { Ellipsis, ListFilter } from "lucide-react";
 import clsx from "clsx";
 import { amountOwed, amountPayable, lineTotal } from "../ledger.js";
 import { formatMoney, formatQty, formatDate } from "../format.js";
 import { Filter } from "./Filters.jsx";
 import { spring, SpotlightCard as Card, SlidingNumber } from "./ui";
+import { useStaticMotion } from "./ui/useStaticMotion.js";
 
 function Controls({ kind, id, editing, actions, legacy, owed }) {
   const isEditing = editing?.type === kind && editing.id === id;
@@ -141,21 +142,19 @@ const LegacyList = memo(function LegacyList({ count, records, revision, range, e
   );
 });
 
-const Row = memo(function Row({ r, kind, editing, fresh, actions, animate }) {
+const Row = memo(function Row({ r, kind, editing, fresh, actions, position }) {
   const ref = useRef(null);
   useEffect(() => {
     if (fresh) ref.current.scrollIntoView({ block: "nearest" });
   }, [fresh]);
   const loss = kind === "loss";
   const sale = kind === "sale";
+  const Article = position == null ? "article" : motion.article;
   const owed = loss ? 0 : sale ? amountOwed(r) : amountPayable(r);
   return (
-    <motion.article
+    <Article
       ref={ref}
-      initial={animate ? { y: 6 } : false}
-      animate={{ y: 0 }}
-      layout={animate && "position"}
-      transition={spring}
+      {...(position != null && { layout: "position", transition: spring })}
       className={clsx(
         "record",
         kind === "purchase" && "is-purchase",
@@ -208,19 +207,22 @@ const Row = memo(function Row({ r, kind, editing, fresh, actions, animate }) {
         </>
       )}
       <Controls kind={kind} id={r.id} editing={editing} actions={actions} owed={owed} />
-    </motion.article>
+    </Article>
   );
 });
 
 const VisibleRows = memo(function VisibleRows({ rows, limit, kind, editing, flashId, actions }) {
   const visible = rows.slice(0, limit);
+  const reduce = useStaticMotion();
+  // Include position in memo comparisons so existing rows measure before a new row pushes them down.
+  const animate = !reduce && visible.length <= 50;
   return (
-    <>
-      {visible.map((r) => (
+    <LayoutGroup>
+      {visible.map((r, index) => (
         <Row
           key={r.id}
           r={r}
-          animate={visible.length <= 50}
+          position={animate ? index : null}
           kind={kind}
           editing={editing}
           fresh={flashId === r.id}
@@ -240,7 +242,7 @@ const VisibleRows = memo(function VisibleRows({ rows, limit, kind, editing, flas
           </button>
         </div>
       )}
-    </>
+    </LayoutGroup>
   );
 });
 
